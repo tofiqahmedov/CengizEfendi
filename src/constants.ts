@@ -1,4 +1,4 @@
-import type { CartItem, MenuProduct, PromoCode, PromoEvaluation } from './types';
+import type { BannerHotspot, CartItem, MenuProduct, PromoCode, PromoEvaluation } from './types';
 
 export const BRAND_NAME = 'Çiğköfteci Cengiz Efendi';
 export const WHATSAPP_DISPLAY = '060-272-00-22';
@@ -25,6 +25,38 @@ export const MAX_VIDEO_DURATION_SEC = 20;
 
 export function isBannerItemExpired(expiresAt: number | null | undefined, nowMs = Date.now()): boolean {
   return expiresAt !== null && expiresAt !== undefined && nowMs >= expiresAt;
+}
+
+export function sanitizeHotspotUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function buildHotspotHref(hotspot: BannerHotspot): string | null {
+  if (hotspot.actionType === 'whatsapp') {
+    const digits = hotspot.value.replace(/\D/g, '');
+    if (digits.length < 7) return null;
+    return `https://wa.me/${normalizePhoneToE164(hotspot.value)}`;
+  }
+  return sanitizeHotspotUrl(hotspot.value);
+}
+
+export function formatTimeSec(sec: number): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  const whole = Math.floor(rem);
+  const tenths = Math.floor((rem - whole) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
 }
 
 export const MAIN_LOGO_URL = '/src/assets/images/logo_cengiz_efendi_1798296777092.jpg';

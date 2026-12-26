@@ -30,12 +30,14 @@ import {
   putPromoCode,
   saveAdminConfig,
   setActiveSyncChannel,
+  updateBannerHotspots,
   updateBannerMediaSettings,
   uploadBannerMediaToSupabase,
 } from './utils/storage';
 import { supabase, verifyPasswordAgainstStored } from './utils/supabase';
 import type {
   AdminConfig,
+  BannerHotspot,
   BannerMediaType,
   BannerVideoItem,
   CartItem,
@@ -310,6 +312,7 @@ export default function App() {
     duration: number;
     maxLoops: number | null;
     expiresAt: number | null;
+    hotspots: BannerHotspot[];
   }) => {
     const created = await uploadBannerMediaToSupabase(input);
     setVideos((prev) => [...prev, created]);
@@ -331,6 +334,13 @@ export default function App() {
             }
           : item
       )
+    );
+  };
+
+  const handleUpdateBannerHotspots = async (id: string, hotspots: BannerHotspot[]) => {
+    await updateBannerHotspots(id, hotspots);
+    setVideos((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, hotspots } : item))
     );
   };
 
@@ -371,6 +381,7 @@ export default function App() {
           onDeleteProduct={handleDeleteProduct}
           onAddBannerMedia={handleAddBannerMedia}
           onUpdateBannerMedia={handleUpdateBannerMedia}
+          onUpdateBannerHotspots={handleUpdateBannerHotspots}
           onDeleteVideo={handleDeleteVideo}
           onSavePromo={handleSavePromo}
           onDeletePromo={handleDeletePromo}

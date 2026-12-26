@@ -5,6 +5,7 @@ import {
   CHEF_HEAD_RED_URL,
   MAIN_LOGO_URL,
   MAX_VIDEO_DURATION_SEC,
+  buildHotspotHref,
   isBannerItemExpired,
   normalizePhoneToE164,
 } from '../constants';
@@ -253,7 +254,7 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
 
               {/* CENTER: Original uncropped video OR image frame */}
               <div className="relative mx-auto flex flex-col items-center">
-                <div className="relative overflow-hidden rounded-2xl border-4 border-white bg-[#FAF8F7] shadow-2xl ring-2 ring-[#C81D11]/20">
+                <div className="relative inline-block overflow-hidden rounded-2xl border-4 border-white bg-[#FAF8F7] shadow-2xl ring-2 ring-[#C81D11]/20">
                   {activeItem.mediaType === 'image' ? (
                     <img
                       key={`${activeItem.id}-${playCounts[activeItem.id] || 0}`}
@@ -276,9 +277,41 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                     />
                   )}
 
+                  {/* Clickable hotspot buttons pinned to exact % coordinates of the rendered image/video */}
+                  {activeItem.hotspots && activeItem.hotspots.length > 0 && (
+                    <div className="pointer-events-none absolute inset-0 z-20">
+                      {activeItem.hotspots.map((hotspot, hIdx) => {
+                        const href = buildHotspotHref(hotspot);
+                        if (!href) return null;
+                        const ariaLabel =
+                          hotspot.label?.trim() ||
+                          (hotspot.actionType === 'whatsapp'
+                            ? `WhatsApp ilə əlaqə (${hotspot.value})`
+                            : `Linki aç (${hIdx + 1})`);
+                        return (
+                          <a
+                            key={hotspot.id}
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={ariaLabel}
+                            title={ariaLabel}
+                            className="pointer-events-auto absolute block cursor-pointer rounded-md transition-all hover:bg-white/10 hover:ring-2 hover:ring-white/80 active:bg-white/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                            style={{
+                              left: `${hotspot.x}%`,
+                              top: `${hotspot.y}%`,
+                              width: `${hotspot.width}%`,
+                              height: `${hotspot.height}%`,
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Top overlay: index counter + sound toggle (for videos only) */}
-                  <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/55 to-transparent" />
-                  <div className="absolute left-3 right-3 top-3 flex items-center justify-between gap-2">
+                  <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-16 bg-gradient-to-b from-black/55 to-transparent" />
+                  <div className="pointer-events-none absolute left-3 right-3 top-3 z-30 flex items-center justify-between gap-2">
                     <span className="rounded-md bg-black/55 px-2.5 py-1 font-mono text-xs font-semibold text-white backdrop-blur-xs tabular-nums">
                       {activeIndex + 1} / {playableItems.length}
                     </span>
@@ -288,7 +321,7 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                         type="button"
                         onClick={toggleSound}
                         aria-label={isMuted ? 'Videonun səsini aç' : 'Videonun səsini bağla'}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#C81D11] px-3 py-1.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-[#9E140B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
+                        className="pointer-events-auto inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#C81D11] px-3 py-1.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-[#9E140B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
                       >
                         {isMuted ? (
                           <>
@@ -306,8 +339,8 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                   </div>
 
                   {/* Bottom sequential progress bar */}
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/50 to-transparent" />
-                  <div className="absolute bottom-3 left-3 right-3 flex items-center gap-1.5">
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-12 bg-gradient-to-t from-black/50 to-transparent" />
+                  <div className="absolute bottom-3 left-3 right-3 z-30 flex items-center gap-1.5">
                     {playableItems.map((item, idx) => {
                       const isPast = idx < activeIndex;
                       const isActive = idx === activeIndex;

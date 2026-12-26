@@ -1,6 +1,13 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { DEFAULT_ADMIN_PASSWORD, MAX_VIDEO_DURATION_SEC, SAMPLE_PRODUCTS, WHATSAPP_DISPLAY } from '../constants';
-import type { AdminConfig, BannerMediaType, BannerVideoItem, MenuProduct, PromoCode } from '../types';
+import type {
+  AdminConfig,
+  BannerHotspot,
+  BannerMediaType,
+  BannerVideoItem,
+  MenuProduct,
+  PromoCode,
+} from '../types';
 import {
   hashPassword,
   supabase,
@@ -68,9 +75,42 @@ interface DbVideoRow {
   duration_sec: number | string;
   max_loops?: number | null;
   expires_at?: string | null;
+  hotspots?: unknown;
   mime_type: string;
   video_url: string;
   created_at: string;
+}
+
+function parseHotspots(raw: unknown): BannerHotspot[] {
+  if (!raw) return [];
+  const parsed = typeof raw === 'string' ? (() => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  })() : raw;
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => {
+      const actionType = item.actionType === 'whatsapp' ? 'whatsapp' : 'url';
+      const x = Math.min(100, Math.max(0, Number(item.x) || 0));
+      const y = Math.min(100, Math.max(0, Number(item.y) || 0));
+      const width = Math.min(100 - x, Math.max(1, Number(item.width) || 10));
+      const height = Math.min(100 - y, Math.max(1, Number(item.height) || 10));
+      return {
+        id: typeof item.id === 'string' && item.id ? item.id : `hs-${Math.random().toString(36).slice(2, 8)}`,
+        x,
+        y,
+        width,
+        height,
+        actionType,
+        value: typeof item.value === 'string' ? item.value : '',
+        label: typeof item.label === 'string' ? item.label : undefined,
+      } satisfies BannerHotspot;
+    })
+    .filter((h) => h.value.trim().length > 0);
 }
 
 export async function loadAdminState(): Promise<PersistedAdminState> {
@@ -168,6 +208,7 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
             ? Math.floor(Number(row.max_loops))
             : null,
         expiresAt: row.expires_at ? new Date(row.expires_at).getTime() : null,
+        hotspots: parseHotspots(row.hotspots),
         mimeType: row.mime_type,
         url: row.video_url,
         createdAt: new Date(row.created_at).getTime(),
@@ -331,6 +372,7 @@ export interface BannerUploadInput {
   duration: number;
   maxLoops: number | null;
   expiresAt: number | null;
+  hotspots?: BannerHotspot[];
 }
 
 export async function uploadBannerMediaToSupabase({
@@ -339,6 +381,7 @@ export async function uploadBannerMediaToSupabase({
   duration,
   maxLoops,
   expiresAt,
+  hotspots = [],
 }: BannerUploadInput): Promise<BannerVideoItem> {
   const folder = mediaType === 'image' ? 'products' : 'videos';
   let publicUrl = '';
@@ -358,6 +401,7 @@ export async function uploadBannerMediaToSupabase({
 
   const clampedDuration = Math.min(MAX_VIDEO_DURATION_SEC, Math.max(1, Number(duration.toFixed(1))));
   const cleanLoops = maxLoops !== null && maxLoops > 0 ? Math.floor(maxLoops) : null;
+  const cleanHotspots = parseHotspots(hotspots);
 
   const item: BannerVideoItem = {
     id: `media-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -366,12 +410,13 @@ export async function uploadBannerMediaToSupabase({
     duration: clampedDuration,
     maxLoops: cleanLoops,
     expiresAt,
+    hotspots: cleanHotspots,
     mimeType: file.type || (mediaType === 'image' ? 'image/jpeg' : 'video/mp4'),
     url: publicUrl,
     createdAt: Date.now(),
   };
 
-  const { error } = await supabase.from('banner_videos').insert({
+  const basePayload = {
     id: item.id,
     name: item.name,
     media_type: item.mediaType,
@@ -381,12 +426,27 @@ export async function uploadBannerMediaToSupabase({
     mime_type: item.mimeType,
     video_url: item.url,
     created_at: new Date(item.createdAt).toISOString(),
+  };
+
+  const { error } = await supabase.from('banner_videos').insert({
+    ...basePayload,
+    hotspots: cleanHotspots,
   });
 
   if (error) {
+    // If no hotspots were defined and column isn't added yet, fall back cleanly so upload still works
+    if (cleanHotspots.length === 0 && error.message.toLowerCase().includes('hotspots')) {
+      const { error: retryError } = await supabase.from('banner_videos').insert(basePayload);
+      if (!retryError) {
+        await broadcastSync('banner_videos');
+        return item;
+      }
+    }
     await tryRemoveFromSupabaseStorage(publicUrl).catch(() => {});
     throw new Error(
-      `Banner məlumatını bazaya yazmaq olmadı (${error.message}). Zəhmət olmasa Supabase-də banner_videos yeniləmə SQL-ni işə salın.`
+      error.message.toLowerCase().includes('hotspots')
+        ? 'Düymələri yadda saxlamaq üçün Supabase SQL Editor-da bu kodu işlədin: ALTER TABLE banner_videos ADD COLUMN IF NOT EXISTS hotspots JSONB NOT NULL DEFAULT \'[]\'::jsonb;'
+        : `Banner məlumatını bazaya yazmaq olmadı (${error.message}). Zəhmət olmasa Supabase-də banner_videos yeniləmə SQL-ni işə salın.`
     );
   }
 
@@ -396,24 +456,51 @@ export async function uploadBannerMediaToSupabase({
 
 export async function updateBannerMediaSettings(
   id: string,
-  updates: { duration: number; maxLoops: number | null; expiresAt: number | null }
+  updates: {
+    duration: number;
+    maxLoops: number | null;
+    expiresAt: number | null;
+    hotspots?: BannerHotspot[];
+  }
 ): Promise<void> {
   const clampedDuration = Math.min(MAX_VIDEO_DURATION_SEC, Math.max(1, Number(updates.duration.toFixed(1))));
   const cleanLoops =
     updates.maxLoops !== null && updates.maxLoops > 0 ? Math.floor(updates.maxLoops) : null;
 
+  const payload: Record<string, unknown> = {
+    duration_sec: clampedDuration,
+    max_loops: cleanLoops,
+    expires_at: updates.expiresAt ? new Date(updates.expiresAt).toISOString() : null,
+  };
+  if (updates.hotspots !== undefined) {
+    payload.hotspots = parseHotspots(updates.hotspots);
+  }
+
+  const { error } = await supabase.from('banner_videos').update(payload).eq('id', id);
+
+  if (error) {
+    throw new Error(
+      error.message.toLowerCase().includes('hotspots')
+        ? 'Düymələri yadda saxlamaq üçün Supabase SQL Editor-da bu kodu işlədin: ALTER TABLE banner_videos ADD COLUMN IF NOT EXISTS hotspots JSONB NOT NULL DEFAULT \'[]\'::jsonb;'
+        : `Banner parametrlərini yeniləmək olmadı (${error.message}). Supabase SQL yeniləməsini yoxlayın.`
+    );
+  }
+
+  await broadcastSync('banner_videos');
+}
+
+export async function updateBannerHotspots(id: string, hotspots: BannerHotspot[]): Promise<void> {
+  const cleanHotspots = parseHotspots(hotspots);
   const { error } = await supabase
     .from('banner_videos')
-    .update({
-      duration_sec: clampedDuration,
-      max_loops: cleanLoops,
-      expires_at: updates.expiresAt ? new Date(updates.expiresAt).toISOString() : null,
-    })
+    .update({ hotspots: cleanHotspots })
     .eq('id', id);
 
   if (error) {
     throw new Error(
-      `Banner parametrlərini yeniləmək olmadı (${error.message}). Supabase SQL yeniləməsini yoxlayın.`
+      error.message.toLowerCase().includes('hotspots')
+        ? 'Düymələri yadda saxlamaq üçün Supabase SQL Editor-da bu kodu işlədin: ALTER TABLE banner_videos ADD COLUMN IF NOT EXISTS hotspots JSONB NOT NULL DEFAULT \'[]\'::jsonb;'
+        : `Düymələri yeniləmək olmadı: ${error.message}`
     );
   }
 

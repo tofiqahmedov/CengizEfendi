@@ -23,13 +23,26 @@ export interface PromoCode {
 export interface StoredBannerVideo {
   id: string;
   name: string;
-  duration: number; // seconds, <= 10
+  duration: number; // seconds, <= 20
   mimeType: string;
   blob: Blob;
   createdAt: number;
 }
 
 export type BannerMediaType = 'video' | 'image';
+
+export type BannerHotspotActionType = 'url' | 'whatsapp';
+
+export interface BannerHotspot {
+  id: string;
+  x: number; // percentage 0..100 from left of rendered media
+  y: number; // percentage 0..100 from top of rendered media
+  width: number; // percentage 0..100
+  height: number; // percentage 0..100
+  actionType: BannerHotspotActionType;
+  value: string; // URL or WhatsApp phone number
+  label?: string;
+}
 
 export interface BannerVideoItem {
   id: string;
@@ -38,6 +51,7 @@ export interface BannerVideoItem {
   duration: number; // seconds, 1..20
   maxLoops: number | null; // null = unlimited
   expiresAt: number | null; // unix ms, null = never expires
+  hotspots: BannerHotspot[];
   url: string;
   mimeType?: string;
   createdAt: number;
