@@ -81,9 +81,6 @@ export function PasswordModal({ open, onClose, onVerify }: PasswordModalProps) {
           >
             Şifrənizi daxil edin
           </h2>
-          <p className="mt-1 text-sm text-[#6B5F5D]">
-            Profil idarəetmə panelinə giriş üçün şifrə tələb olunur.
-          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">

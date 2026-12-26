@@ -677,7 +677,7 @@ export function AdminProfilePanel({
               className="hidden h-9 w-auto rounded object-contain sm:block"
             />
             <span className="font-display text-sm font-bold text-[#1A1413] truncate sm:hidden">
-              Profil Paneli
+              Profil
             </span>
           </div>
 
@@ -734,7 +734,7 @@ export function AdminProfilePanel({
         <div className="space-y-4">
           <div>
             <h1 className="font-display text-2xl font-extrabold text-[#1A1413] sm:text-3xl">
-              Profil və İdarəetmə Paneli
+              Profil
             </h1>
             <p className="mt-1 text-sm text-[#6B5F5D]">
               Buradan edilən bütün dəyişikliklər yadda saxlanılır və sayta yenidən girəndə də qalır.

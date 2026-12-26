@@ -138,6 +138,7 @@ export interface ReceiptBuildInput {
   products: MenuProduct[];
   appliedPromo: PromoCode | null;
   customerName: string;
+  customerPhone?: string;
   customerAddress: string;
   customerNote: string;
   whatsappDisplay?: string;
@@ -148,6 +149,7 @@ export function buildWhatsAppReceipt({
   products,
   appliedPromo,
   customerName,
+  customerPhone = '',
   customerAddress,
   customerNote,
   whatsappDisplay = WHATSAPP_DISPLAY,
@@ -210,9 +212,15 @@ export function buildWhatsAppReceipt({
   lines.push('Çatdırılma: PULSUZ (0.00 ₼)');
   lines.push(`*YEKUN MƏBLƏĞ: ${formatAZN(finalTotal)}*`);
 
-  if (customerName.trim() || customerAddress.trim() || customerNote.trim()) {
+  if (
+    customerName.trim() ||
+    customerPhone.trim() ||
+    customerAddress.trim() ||
+    customerNote.trim()
+  ) {
     lines.push('-------------------------');
     if (customerName.trim()) lines.push(`Ad: ${customerName.trim()}`);
+    if (customerPhone.trim()) lines.push(`Telefon: ${customerPhone.trim()}`);
     if (customerAddress.trim()) lines.push(`Ünvan: ${customerAddress.trim()}`);
     if (customerNote.trim()) lines.push(`Qeyd: ${customerNote.trim()}`);
   }

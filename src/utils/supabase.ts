@@ -32,7 +32,7 @@ export async function verifyPasswordAgainstStored(
 
 export async function uploadToSupabaseStorage(
   file: File,
-  folder: 'products' | 'avatars' | 'videos'
+  folder: 'products' | 'avatars' | 'videos' | 'receipts'
 ): Promise<string> {
   const safeExt = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'bin';
   const filePath = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${safeExt}`;

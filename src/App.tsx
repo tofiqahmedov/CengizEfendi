@@ -263,7 +263,7 @@ export default function App() {
     if (ok) {
       playPanelSound('open', config.panelSoundEnabled);
       setPasswordModalOpen(false);
-      showTransitionSplash('Profil paneli açılır...', 650);
+      showTransitionSplash('Profil açılır...', 650);
       window.setTimeout(() => {
         setAdminOpen(true);
       }, 150);
@@ -385,8 +385,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setPasswordModalOpen(true)}
-                  aria-label="Profil panelinə daxil ol"
-                  title="Profil paneli"
+                  aria-label="Profil"
+                  title="Profil"
                   className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#E2D8D5] bg-[#FAF8F7] text-[#6B5F5D] transition-all hover:border-[#C81D11] hover:text-[#C81D11] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C81D11]"
                 >
                   {config.profileAvatar ? (

@@ -20,8 +20,13 @@ import {
   evaluatePromoCode,
   formatAZN,
   getDiscountedPrice,
-  normalizePhoneToE164,
 } from '../constants';
+import {
+  generateReceiptImage,
+  type GeneratedReceiptResult,
+} from '../utils/receiptGenerator';
+import { uploadToSupabaseStorage } from '../utils/supabase';
+import { ReceiptPreviewModal, type ReceiptOrderMode } from './ReceiptPreviewModal';
 import type { CartItem, MenuProduct, PromoCode } from '../types';
 
 interface CartDrawerProps {
@@ -54,10 +59,19 @@ export function CartDrawer({
   const [promoInput, setPromoInput] = useState('');
   const [promoError, setPromoError] = useState('');
   const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [customerNote, setCustomerNote] = useState('');
   const [showReceiptPreview, setShowReceiptPreview] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  // Image receipt modal state
+  const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [receiptMode, setReceiptMode] = useState<ReceiptOrderMode>('receipt');
+  const [receiptLoading, setReceiptLoading] = useState(false);
+  const [generatedReceipt, setGeneratedReceipt] = useState<GeneratedReceiptResult | null>(null);
+  const [uploadedReceiptUrl, setUploadedReceiptUrl] = useState<string | null>(null);
+  const [uploadPending, setUploadPending] = useState(false);
 
   if (!open) return null;
 
@@ -89,6 +103,7 @@ export function CartDrawer({
     products,
     appliedPromo: promoEval.valid ? appliedPromo : null,
     customerName,
+    customerPhone,
     customerAddress,
     customerNote,
     whatsappDisplay,
@@ -136,8 +151,53 @@ export function CartDrawer({
     }
   };
 
-  const whatsappE164 = normalizePhoneToE164(whatsappDisplay);
-  const whatsappHref = `https://wa.me/${whatsappE164}?text=${encodeURIComponent(receiptText)}`;
+  const handleStartOrderModal = async (mode: ReceiptOrderMode) => {
+    setReceiptMode(mode);
+    setReceiptModalOpen(true);
+    setReceiptLoading(true);
+    setGeneratedReceipt(null);
+    setUploadedReceiptUrl(null);
+    setUploadPending(false);
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const dateStr = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()}`;
+    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const orderNumber = String(1000 + Math.floor(Math.random() * 9000));
+
+    try {
+      const result = await generateReceiptImage({
+        orderNumber,
+        dateStr,
+        timeStr,
+        cart,
+        products,
+        appliedPromo: promoEval.valid ? appliedPromo : null,
+        customerName,
+        customerPhone,
+        customerAddress,
+        customerNote,
+      });
+      setGeneratedReceipt(result);
+      setReceiptLoading(false);
+
+      // Upload PNG to Supabase Storage when sending via "Mesaj ilə" so the live link is attached in WhatsApp
+      if (mode === 'message') {
+        setUploadPending(true);
+        try {
+          const publicUrl = await uploadToSupabaseStorage(result.file, 'receipts');
+          setUploadedReceiptUrl(publicUrl);
+        } catch {
+          // Non-blocking: message still sends without link if upload fails
+        } finally {
+          setUploadPending(false);
+        }
+      }
+    } catch {
+      setReceiptLoading(false);
+      setReceiptModalOpen(false);
+    }
+  };
 
   return (
     <div
@@ -374,6 +434,13 @@ export function CartDrawer({
                   className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 text-sm text-[#1A1413] outline-none focus:border-[#C81D11] focus:bg-white"
                 />
                 <input
+                  type="tel"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  placeholder="Telefon nömrəniz (+994 ...)"
+                  className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 font-mono text-sm text-[#1A1413] outline-none focus:border-[#C81D11] focus:bg-white tabular-nums"
+                />
+                <input
                   type="text"
                   value={customerAddress}
                   onChange={(e) => setCustomerAddress(e.target.value)}
@@ -464,30 +531,50 @@ export function CartDrawer({
           )}
         </div>
 
-        {/* Sticky Footer CTA */}
+        {/* Sticky Footer CTAs: Qəbz ilə (PNG contact picker) AND Mesaj ilə (direct phone + text + link) */}
         {detailedItems.length > 0 && (
           <div className="space-y-2 border-t border-[#ECE4E2] bg-white px-5 py-4">
-            <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex min-h-[50px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#C81D11] px-5 py-3.5 text-sm font-bold text-white shadow-md transition-all hover:bg-[#9E140B] active:scale-[0.98]"
-            >
-              <MessageCircle className="h-5 w-5" />
-              <span className="tabular-nums">
-                WhatsApp ilə sifariş et · {formatAZN(finalTotal)}
-              </span>
-            </a>
-            <p className="text-center text-[11px] font-medium text-[#6B5F5D]">
-              Sifariş hazır çek mesajı ilə{' '}
-              <span className="font-mono font-bold text-[#1A1413] tabular-nums">
-                {whatsappDisplay}
-              </span>{' '}
-              nömrəsinə açılacaq.
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleStartOrderModal('receipt')}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#C81D11] px-3 py-3 text-xs font-bold text-white shadow-md transition-all hover:bg-[#9E140B] active:scale-[0.98] sm:text-sm"
+              >
+                <ReceiptText className="h-4 w-4 shrink-0" />
+                <span className="whitespace-nowrap">Qəbz ilə</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleStartOrderModal('message')}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 border-[#C81D11] bg-white px-3 py-3 text-xs font-bold text-[#C81D11] transition-all hover:bg-[#FDF2F1] active:scale-[0.98] sm:text-sm"
+              >
+                <MessageCircle className="h-4 w-4 shrink-0" />
+                <span className="whitespace-nowrap">Mesaj ilə</span>
+              </button>
+            </div>
+            <p className="text-center text-[11px] font-medium text-[#6B5F5D] tabular-nums">
+              Yekun məbləğ:{' '}
+              <span className="font-mono font-bold text-[#C81D11]">{formatAZN(finalTotal)}</span>
+              {' · '}
+              WhatsApp:{' '}
+              <span className="font-mono font-bold text-[#1A1413]">{whatsappDisplay}</span>
             </p>
           </div>
         )}
       </div>
+
+      <ReceiptPreviewModal
+        open={receiptModalOpen}
+        mode={receiptMode}
+        loading={receiptLoading}
+        receipt={generatedReceipt}
+        uploadedUrl={uploadedReceiptUrl}
+        uploadPending={uploadPending}
+        whatsappDisplay={whatsappDisplay}
+        orderTextSummary={receiptText}
+        onClose={() => setReceiptModalOpen(false)}
+      />
     </div>
   );
 }
