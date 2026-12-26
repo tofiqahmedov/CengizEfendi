@@ -1,6 +1,6 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { DEFAULT_ADMIN_PASSWORD, SAMPLE_PRODUCTS, WHATSAPP_DISPLAY } from '../constants';
-import type { AdminConfig, BannerVideoItem, MenuProduct, PromoCode } from '../types';
+import { DEFAULT_ADMIN_PASSWORD, MAX_VIDEO_DURATION_SEC, SAMPLE_PRODUCTS, WHATSAPP_DISPLAY } from '../constants';
+import type { AdminConfig, BannerMediaType, BannerVideoItem, MenuProduct, PromoCode } from '../types';
 import {
   hashPassword,
   supabase,
@@ -64,7 +64,10 @@ interface DbPromoRow {
 interface DbVideoRow {
   id: string;
   name: string;
+  media_type?: BannerMediaType | null;
   duration_sec: number | string;
+  max_loops?: number | null;
+  expires_at?: string | null;
   mime_type: string;
   video_url: string;
   created_at: string;
@@ -148,14 +151,28 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
     }));
 
     const videoRows = (videosRes.data || []) as DbVideoRow[];
-    const videos: BannerVideoItem[] = videoRows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      duration: Number(row.duration_sec),
-      mimeType: row.mime_type,
-      url: row.video_url,
-      createdAt: new Date(row.created_at).getTime(),
-    }));
+    const videos: BannerVideoItem[] = videoRows.map((row) => {
+      const inferredType: BannerMediaType =
+        row.media_type === 'image' || row.media_type === 'video'
+          ? row.media_type
+          : row.mime_type?.startsWith('image/')
+            ? 'image'
+            : 'video';
+      return {
+        id: row.id,
+        name: row.name,
+        mediaType: inferredType,
+        duration: Math.min(MAX_VIDEO_DURATION_SEC, Math.max(1, Number(row.duration_sec) || 5)),
+        maxLoops:
+          row.max_loops !== null && row.max_loops !== undefined && Number(row.max_loops) > 0
+            ? Math.floor(Number(row.max_loops))
+            : null,
+        expiresAt: row.expires_at ? new Date(row.expires_at).getTime() : null,
+        mimeType: row.mime_type,
+        url: row.video_url,
+        createdAt: new Date(row.created_at).getTime(),
+      };
+    });
 
     return {
       config,
@@ -308,51 +325,105 @@ export async function deletePromoCodeById(id: string): Promise<void> {
   await broadcastSync('promo_codes');
 }
 
-export async function uploadBannerVideoToSupabase(
-  file: File,
-  duration: number
-): Promise<BannerVideoItem> {
+export interface BannerUploadInput {
+  file: File;
+  mediaType: BannerMediaType;
+  duration: number;
+  maxLoops: number | null;
+  expiresAt: number | null;
+}
+
+export async function uploadBannerMediaToSupabase({
+  file,
+  mediaType,
+  duration,
+  maxLoops,
+  expiresAt,
+}: BannerUploadInput): Promise<BannerVideoItem> {
+  const folder = mediaType === 'image' ? 'products' : 'videos';
   let publicUrl = '';
   try {
-    publicUrl = await uploadToSupabaseStorage(file, 'videos');
+    publicUrl = await uploadToSupabaseStorage(file, folder);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
-    throw new Error(
-      `Videonu Supabase Storage-a yükləmək olmadı. Supabase-də "media" adlı public bucket yaradın (${msg}).`
-    );
+    if (mediaType === 'image') {
+      // Graceful fallback for images if Storage bucket isn't ready
+      publicUrl = await fileToDataUrl(file);
+    } else {
+      const msg = err instanceof Error ? err.message : '';
+      throw new Error(
+        `Videonu Supabase Storage-a yükləmək olmadı. Supabase-də "media" adlı public bucket yaradın (${msg}).`
+      );
+    }
   }
 
-  const video: BannerVideoItem = {
-    id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  const clampedDuration = Math.min(MAX_VIDEO_DURATION_SEC, Math.max(1, Number(duration.toFixed(1))));
+  const cleanLoops = maxLoops !== null && maxLoops > 0 ? Math.floor(maxLoops) : null;
+
+  const item: BannerVideoItem = {
+    id: `media-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name: file.name,
-    duration,
-    mimeType: file.type || 'video/mp4',
+    mediaType,
+    duration: clampedDuration,
+    maxLoops: cleanLoops,
+    expiresAt,
+    mimeType: file.type || (mediaType === 'image' ? 'image/jpeg' : 'video/mp4'),
     url: publicUrl,
     createdAt: Date.now(),
   };
 
   const { error } = await supabase.from('banner_videos').insert({
-    id: video.id,
-    name: video.name,
-    duration_sec: video.duration,
-    mime_type: video.mimeType,
-    video_url: video.url,
-    created_at: new Date(video.createdAt).toISOString(),
+    id: item.id,
+    name: item.name,
+    media_type: item.mediaType,
+    duration_sec: item.duration,
+    max_loops: item.maxLoops,
+    expires_at: item.expiresAt ? new Date(item.expiresAt).toISOString() : null,
+    mime_type: item.mimeType,
+    video_url: item.url,
+    created_at: new Date(item.createdAt).toISOString(),
   });
 
   if (error) {
     await tryRemoveFromSupabaseStorage(publicUrl).catch(() => {});
-    throw new Error(`Video məlumatını bazaya yazmaq olmadı: ${error.message}`);
+    throw new Error(
+      `Banner məlumatını bazaya yazmaq olmadı (${error.message}). Zəhmət olmasa Supabase-də banner_videos yeniləmə SQL-ni işə salın.`
+    );
   }
 
   await broadcastSync('banner_videos');
-  return video;
+  return item;
+}
+
+export async function updateBannerMediaSettings(
+  id: string,
+  updates: { duration: number; maxLoops: number | null; expiresAt: number | null }
+): Promise<void> {
+  const clampedDuration = Math.min(MAX_VIDEO_DURATION_SEC, Math.max(1, Number(updates.duration.toFixed(1))));
+  const cleanLoops =
+    updates.maxLoops !== null && updates.maxLoops > 0 ? Math.floor(updates.maxLoops) : null;
+
+  const { error } = await supabase
+    .from('banner_videos')
+    .update({
+      duration_sec: clampedDuration,
+      max_loops: cleanLoops,
+      expires_at: updates.expiresAt ? new Date(updates.expiresAt).toISOString() : null,
+    })
+    .eq('id', id);
+
+  if (error) {
+    throw new Error(
+      `Banner parametrlərini yeniləmək olmadı (${error.message}). Supabase SQL yeniləməsini yoxlayın.`
+    );
+  }
+
+  await broadcastSync('banner_videos');
 }
 
 export async function deleteBannerVideoFromSupabase(video: BannerVideoItem): Promise<void> {
   const { error } = await supabase.from('banner_videos').delete().eq('id', video.id);
   if (error) {
-    throw new Error(`Videonu silmək olmadı: ${error.message}`);
+    throw new Error(`Faylı silmək olmadı: ${error.message}`);
   }
   await tryRemoveFromSupabaseStorage(video.url).catch(() => {});
   await broadcastSync('banner_videos');

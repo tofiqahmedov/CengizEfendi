@@ -30,11 +30,13 @@ import {
   putPromoCode,
   saveAdminConfig,
   setActiveSyncChannel,
-  uploadBannerVideoToSupabase,
+  updateBannerMediaSettings,
+  uploadBannerMediaToSupabase,
 } from './utils/storage';
 import { supabase, verifyPasswordAgainstStored } from './utils/supabase';
 import type {
   AdminConfig,
+  BannerMediaType,
   BannerVideoItem,
   CartItem,
   FlyingItem,
@@ -302,9 +304,34 @@ export default function App() {
     setCart((prev) => prev.filter((c) => c.productId !== id));
   };
 
-  const handleAddVideo = async (file: File, duration: number) => {
-    const created = await uploadBannerVideoToSupabase(file, duration);
+  const handleAddBannerMedia = async (input: {
+    file: File;
+    mediaType: BannerMediaType;
+    duration: number;
+    maxLoops: number | null;
+    expiresAt: number | null;
+  }) => {
+    const created = await uploadBannerMediaToSupabase(input);
     setVideos((prev) => [...prev, created]);
+  };
+
+  const handleUpdateBannerMedia = async (
+    id: string,
+    updates: { duration: number; maxLoops: number | null; expiresAt: number | null }
+  ) => {
+    await updateBannerMediaSettings(id, updates);
+    setVideos((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              duration: updates.duration,
+              maxLoops: updates.maxLoops,
+              expiresAt: updates.expiresAt,
+            }
+          : item
+      )
+    );
   };
 
   const handleDeleteVideo = async (id: string) => {
@@ -342,7 +369,8 @@ export default function App() {
           onUpdateConfig={handleUpdateConfig}
           onSaveProduct={handleSaveProduct}
           onDeleteProduct={handleDeleteProduct}
-          onAddVideo={handleAddVideo}
+          onAddBannerMedia={handleAddBannerMedia}
+          onUpdateBannerMedia={handleUpdateBannerMedia}
           onDeleteVideo={handleDeleteVideo}
           onSavePromo={handleSavePromo}
           onDeletePromo={handleDeletePromo}

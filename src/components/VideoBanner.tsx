@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, MessageCircle, Phone, Truck, Volume2, VolumeX } from 'lucide-react';
 import {
   BRAND_NAME,
   CHEF_HEAD_RED_URL,
   MAIN_LOGO_URL,
   MAX_VIDEO_DURATION_SEC,
+  isBannerItemExpired,
   normalizePhoneToE164,
 } from '../constants';
 import type { BannerVideoItem } from '../types';
@@ -16,55 +17,156 @@ interface VideoBannerProps {
 }
 
 export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBannerProps) {
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [playCounts, setPlayCounts] = useState<Record<string, number>>({});
+  const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(true);
   const [progress, setProgress] = useState(0);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const timerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const advancingRef = useRef(false);
 
-  const safeIndex = videos.length > 0 ? currentIndex % videos.length : 0;
-  const activeVideo = videos[safeIndex];
   const whatsappE164 = normalizePhoneToE164(whatsappDisplay);
+
+  // Periodically check expiry ONLY when at least one banner item has an expiry date
+  const hasAnyExpiry = useMemo(() => videos.some((v) => v.expiresAt !== null), [videos]);
+  useEffect(() => {
+    if (!hasAnyExpiry) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(id);
+  }, [hasAnyExpiry]);
+
+  // Filter out expired items AND items that already finished their maxLoops count
+  const playableItems = useMemo(() => {
+    return videos.filter((item) => {
+      if (isBannerItemExpired(item.expiresAt, nowMs)) return false;
+      if (item.maxLoops !== null && (playCounts[item.id] || 0) >= item.maxLoops) return false;
+      return true;
+    });
+  }, [videos, nowMs, playCounts]);
+
+  // Keep activeItemId valid whenever playableItems changes
+  const activeIndex = useMemo(() => {
+    if (playableItems.length === 0) return -1;
+    const found = playableItems.findIndex((item) => item.id === activeItemId);
+    return found >= 0 ? found : 0;
+  }, [playableItems, activeItemId]);
+
+  const activeItem = activeIndex >= 0 ? playableItems[activeIndex] : null;
+
+  useEffect(() => {
+    if (activeItem && activeItem.id !== activeItemId) {
+      setActiveItemId(activeItem.id);
+    } else if (!activeItem && activeItemId !== null) {
+      setActiveItemId(null);
+    }
+  }, [activeItem, activeItemId]);
+
+  const advanceAfterFinish = (finishedItem: BannerVideoItem) => {
+    if (advancingRef.current) return;
+    advancingRef.current = true;
+
+    const prevCount = playCounts[finishedItem.id] || 0;
+    const nextCount = prevCount + 1;
+    const finishedExhausted =
+      finishedItem.maxLoops !== null && nextCount >= finishedItem.maxLoops;
+
+    const remainingList = playableItems.filter((item) => {
+      if (item.id === finishedItem.id) return !finishedExhausted;
+      return true;
+    });
+
+    setPlayCounts((prev) => ({ ...prev, [finishedItem.id]: nextCount }));
+
+    if (remainingList.length === 0) {
+      setActiveItemId(null);
+    } else if (remainingList.length === 1) {
+      // Single remaining item: replay cleanly
+      const only = remainingList[0];
+      setActiveItemId(only.id);
+      if (only.mediaType === 'video' && videoRef.current) {
+        videoRef.current.currentTime = 0;
+        videoRef.current.play().catch(() => {});
+      }
+    } else {
+      const currentIdxInPlayable = playableItems.findIndex((i) => i.id === finishedItem.id);
+      // Find next item that is still remaining after finishedItem
+      let nextItem: BannerVideoItem | null = null;
+      for (let offset = 1; offset <= playableItems.length; offset++) {
+        const candidate = playableItems[(currentIdxInPlayable + offset) % playableItems.length];
+        if (candidate.id !== finishedItem.id || !finishedExhausted) {
+          nextItem = candidate;
+          break;
+        }
+      }
+      if (nextItem) setActiveItemId(nextItem.id);
+    }
+
+    setProgress(0);
+    window.setTimeout(() => {
+      advancingRef.current = false;
+    }, 60);
+  };
 
   useEffect(() => {
     setProgress(0);
-    if (!activeVideo || videos.length === 0) return;
-
-    const el = videoRef.current;
-    if (!el) return;
-
-    el.currentTime = 0;
-    el.muted = isMuted;
-    const playPromise = el.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        // Fallback to muted autoplay if browser blocks unmuted playback
-        el.muted = true;
-        setIsMuted(true);
-        el.play().catch(() => {});
-      });
-    }
-
-    // Hard safety cap of 10s per video so the sequence always advances smoothly
-    const capMs = Math.min(
-      Math.max(1000, (activeVideo.duration || MAX_VIDEO_DURATION_SEC) * 1000),
-      MAX_VIDEO_DURATION_SEC * 1000 + 200
-    );
+    advancingRef.current = false;
 
     if (timerRef.current) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      if (videos.length > 1) {
-        setCurrentIndex((prev) => (prev + 1) % videos.length);
-      } else {
+    if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+
+    if (!activeItem) return;
+
+    const effectiveSec = Math.min(
+      MAX_VIDEO_DURATION_SEC,
+      Math.max(1, activeItem.duration || 5)
+    );
+    const capMs = effectiveSec * 1000;
+
+    if (activeItem.mediaType === 'image') {
+      // Smooth progress bar animation for static image slides
+      const startTime = performance.now();
+      const tick = (now: number) => {
+        const elapsed = now - startTime;
+        const pct = Math.min(1, elapsed / capMs);
+        setProgress(pct);
+        if (elapsed < capMs) {
+          rafRef.current = window.requestAnimationFrame(tick);
+        }
+      };
+      rafRef.current = window.requestAnimationFrame(tick);
+
+      timerRef.current = window.setTimeout(() => {
+        advanceAfterFinish(activeItem);
+      }, capMs);
+    } else {
+      // Video playback with hard safety cap at effectiveSec (<= 20s)
+      const el = videoRef.current;
+      if (el) {
         el.currentTime = 0;
-        el.play().catch(() => {});
+        el.muted = isMuted;
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            el.muted = true;
+            setIsMuted(true);
+            el.play().catch(() => {});
+          });
+        }
       }
-    }, capMs);
+
+      timerRef.current = window.setTimeout(() => {
+        advanceAfterFinish(activeItem);
+      }, capMs + 250);
+    }
 
     return () => {
       if (timerRef.current) window.clearTimeout(timerRef.current);
+      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     };
-  }, [activeVideo?.id, safeIndex, videos.length]);
+  }, [activeItem?.id, activeItem?.duration, activeItem?.mediaType, playCounts[activeItem?.id || '']]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -73,22 +175,21 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
   }, [isMuted]);
 
   const handleVideoEnded = () => {
-    if (videos.length <= 1) {
-      if (videoRef.current) {
-        videoRef.current.currentTime = 0;
-        videoRef.current.play().catch(() => {});
-      }
-      setProgress(0);
-      return;
+    if (activeItem) {
+      advanceAfterFinish(activeItem);
     }
-    setCurrentIndex((prev) => (prev + 1) % videos.length);
   };
 
   const handleTimeUpdate = () => {
     const el = videoRef.current;
-    if (!el || !el.duration) return;
-    const effectiveDur = Math.min(el.duration, MAX_VIDEO_DURATION_SEC);
-    setProgress(Math.min(1, el.currentTime / effectiveDur));
+    if (!el || !activeItem) return;
+    const effectiveDur = Math.min(
+      el.duration || activeItem.duration || MAX_VIDEO_DURATION_SEC,
+      MAX_VIDEO_DURATION_SEC
+    );
+    if (effectiveDur > 0) {
+      setProgress(Math.min(1, el.currentTime / effectiveDur));
+    }
   };
 
   const toggleSound = () => {
@@ -103,8 +204,8 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
   };
 
   return (
-    <section aria-label="Restoran təqdimat və video bölməsi" className="w-full">
-      {videos.length > 0 && activeVideo ? (
+    <section aria-label="Restoran təqdimat və banner bölməsi" className="w-full">
+      {playableItems.length > 0 && activeItem ? (
         <div
           className="relative w-full overflow-hidden border-b border-[#ECE4E2]"
           style={{
@@ -124,7 +225,7 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
 
           <div className="relative mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
             <div className="grid items-center gap-6 lg:grid-cols-[1fr_auto_1fr] lg:gap-8">
-              {/* LEFT SIDE DESIGN (visible on desktop; styled red/white branding panel) */}
+              {/* LEFT SIDE DESIGN */}
               <div className="hidden flex-col items-start justify-center gap-5 rounded-2xl border border-white/25 bg-[#C81D11]/95 p-6 text-white shadow-lg lg:flex">
                 <img
                   src={MAIN_LOGO_URL}
@@ -150,60 +251,72 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                 </button>
               </div>
 
-              {/* CENTER: Original uncropped video frame (ideal for Shorts / vertical, square, or horizontal videos!) */}
+              {/* CENTER: Original uncropped video OR image frame */}
               <div className="relative mx-auto flex flex-col items-center">
                 <div className="relative overflow-hidden rounded-2xl border-4 border-white bg-[#FAF8F7] shadow-2xl ring-2 ring-[#C81D11]/20">
-                  <video
-                    key={activeVideo.id}
-                    ref={videoRef}
-                    src={activeVideo.url}
-                    autoPlay
-                    playsInline
-                    muted={isMuted}
-                    onEnded={handleVideoEnded}
-                    onTimeUpdate={handleTimeUpdate}
-                    className="block max-h-[500px] w-auto max-w-[min(92vw,720px)] animate-video-enter object-contain sm:max-h-[540px]"
-                  />
+                  {activeItem.mediaType === 'image' ? (
+                    <img
+                      key={`${activeItem.id}-${playCounts[activeItem.id] || 0}`}
+                      src={activeItem.url}
+                      alt={activeItem.name}
+                      referrerPolicy="no-referrer"
+                      className="block max-h-[500px] w-auto max-w-[min(92vw,720px)] animate-video-enter object-contain sm:max-h-[540px]"
+                    />
+                  ) : (
+                    <video
+                      key={`${activeItem.id}-${playCounts[activeItem.id] || 0}`}
+                      ref={videoRef}
+                      src={activeItem.url}
+                      autoPlay
+                      playsInline
+                      muted={isMuted}
+                      onEnded={handleVideoEnded}
+                      onTimeUpdate={handleTimeUpdate}
+                      className="block max-h-[500px] w-auto max-w-[min(92vw,720px)] animate-video-enter object-contain sm:max-h-[540px]"
+                    />
+                  )}
 
-                  {/* Subtle top bar over video strictly for counter & sound control (no close button!) */}
+                  {/* Top overlay: index counter + sound toggle (for videos only) */}
                   <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/55 to-transparent" />
                   <div className="absolute left-3 right-3 top-3 flex items-center justify-between gap-2">
                     <span className="rounded-md bg-black/55 px-2.5 py-1 font-mono text-xs font-semibold text-white backdrop-blur-xs tabular-nums">
-                      {safeIndex + 1} / {videos.length}
+                      {activeIndex + 1} / {playableItems.length}
                     </span>
 
-                    <button
-                      type="button"
-                      onClick={toggleSound}
-                      aria-label={isMuted ? 'Videonun səsini aç' : 'Videonun səsini bağla'}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#C81D11] px-3 py-1.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-[#9E140B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
-                    >
-                      {isMuted ? (
-                        <>
-                          <VolumeX className="h-4 w-4" />
-                          <span>Səsi aç</span>
-                        </>
-                      ) : (
-                        <>
-                          <Volume2 className="h-4 w-4" />
-                          <span>Səs açıq</span>
-                        </>
-                      )}
-                    </button>
+                    {activeItem.mediaType === 'video' && (
+                      <button
+                        type="button"
+                        onClick={toggleSound}
+                        aria-label={isMuted ? 'Videonun səsini aç' : 'Videonun səsini bağla'}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#C81D11] px-3 py-1.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-[#9E140B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
+                      >
+                        {isMuted ? (
+                          <>
+                            <VolumeX className="h-4 w-4" />
+                            <span>Səsi aç</span>
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="h-4 w-4" />
+                            <span>Səs açıq</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
 
                   {/* Bottom sequential progress bar */}
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/50 to-transparent" />
                   <div className="absolute bottom-3 left-3 right-3 flex items-center gap-1.5">
-                    {videos.map((v, idx) => {
-                      const isPast = idx < safeIndex;
-                      const isActive = idx === safeIndex;
+                    {playableItems.map((item, idx) => {
+                      const isPast = idx < activeIndex;
+                      const isActive = idx === activeIndex;
                       return (
                         <button
-                          key={v.id}
+                          key={item.id}
                           type="button"
-                          aria-label={`${idx + 1}-ci videoya keç`}
-                          onClick={() => setCurrentIndex(idx)}
+                          aria-label={`${idx + 1}-ci slayda keç`}
+                          onClick={() => setActiveItemId(item.id)}
                           className="group flex h-4 flex-1 items-center focus-visible:outline-none"
                         >
                           <span className="block h-1.5 w-full overflow-hidden rounded-full bg-white/40 transition-all group-hover:h-2">
@@ -221,7 +334,7 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                 </div>
               </div>
 
-              {/* RIGHT SIDE DESIGN (visible on desktop; crisp white & red info panel) */}
+              {/* RIGHT SIDE DESIGN */}
               <div className="hidden flex-col items-center justify-center gap-5 rounded-2xl border-2 border-[#C81D11]/15 bg-white/95 p-6 text-center shadow-lg lg:flex">
                 <img
                   src={CHEF_HEAD_RED_URL}
@@ -251,7 +364,7 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
               </div>
             </div>
 
-            {/* Compact mobile/tablet action row under video */}
+            {/* Compact mobile/tablet action row under media */}
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3 lg:hidden">
               <button
                 type="button"
@@ -274,7 +387,7 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
           </div>
         </div>
       ) : (
-        /* Clean high-impact red & white storefront hero when no banner videos uploaded yet */
+        /* Clean high-impact red & white storefront hero when no active banner media exists */
         <div className="relative w-full overflow-hidden bg-[#C81D11] text-white">
           <div className="mx-auto grid max-w-6xl items-center gap-8 px-5 py-12 sm:px-8 sm:py-16 lg:grid-cols-[1.15fr_0.85fr] lg:gap-12">
             <div className="space-y-5 animate-fade-up">

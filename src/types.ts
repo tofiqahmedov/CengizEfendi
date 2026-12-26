@@ -29,10 +29,15 @@ export interface StoredBannerVideo {
   createdAt: number;
 }
 
+export type BannerMediaType = 'video' | 'image';
+
 export interface BannerVideoItem {
   id: string;
   name: string;
-  duration: number;
+  mediaType: BannerMediaType;
+  duration: number; // seconds, 1..20
+  maxLoops: number | null; // null = unlimited
+  expiresAt: number | null; // unix ms, null = never expires
   url: string;
   mimeType?: string;
   createdAt: number;

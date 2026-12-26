@@ -21,7 +21,11 @@ export function normalizePhoneToE164(phone: string): string {
 
 export const MAX_PRODUCT_IMAGES = 5;
 export const MAX_BANNER_VIDEOS = 10;
-export const MAX_VIDEO_DURATION_SEC = 10;
+export const MAX_VIDEO_DURATION_SEC = 20;
+
+export function isBannerItemExpired(expiresAt: number | null | undefined, nowMs = Date.now()): boolean {
+  return expiresAt !== null && expiresAt !== undefined && nowMs >= expiresAt;
+}
 
 export const MAIN_LOGO_URL = '/src/assets/images/logo_cengiz_efendi_1798296777092.jpg';
 export const CHEF_HEAD_RED_URL = '/src/assets/images/chef_head_red_1798296775275.jpg';

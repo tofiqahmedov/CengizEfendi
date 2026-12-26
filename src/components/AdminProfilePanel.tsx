@@ -28,6 +28,7 @@ import {
   MAX_VIDEO_DURATION_SEC,
   formatAZN,
   getDiscountedPrice,
+  isBannerItemExpired,
 } from '../constants';
 import { playPanelSound } from '../utils/sounds';
 import { readVideoDuration, uploadImageWithFallback } from '../utils/storage';
@@ -35,6 +36,7 @@ import { hashPassword, verifyPasswordAgainstStored } from '../utils/supabase';
 import type {
   AdminConfig,
   AdminTab,
+  BannerMediaType,
   BannerVideoItem,
   MenuProduct,
   PromoCode,
@@ -50,7 +52,17 @@ interface AdminProfilePanelProps {
   onUpdateConfig: (next: AdminConfig) => Promise<void>;
   onSaveProduct: (product: MenuProduct) => Promise<void>;
   onDeleteProduct: (id: string) => Promise<void>;
-  onAddVideo: (file: File, duration: number) => Promise<void>;
+  onAddBannerMedia: (input: {
+    file: File;
+    mediaType: BannerMediaType;
+    duration: number;
+    maxLoops: number | null;
+    expiresAt: number | null;
+  }) => Promise<void>;
+  onUpdateBannerMedia: (
+    id: string,
+    updates: { duration: number; maxLoops: number | null; expiresAt: number | null }
+  ) => Promise<void>;
   onDeleteVideo: (id: string) => Promise<void>;
   onSavePromo: (promo: PromoCode) => Promise<void>;
   onDeletePromo: (id: string) => Promise<void>;
@@ -83,7 +95,8 @@ export function AdminProfilePanel({
   onUpdateConfig,
   onSaveProduct,
   onDeleteProduct,
-  onAddVideo,
+  onAddBannerMedia,
+  onUpdateBannerMedia,
   onDeleteVideo,
   onSavePromo,
   onDeletePromo,
@@ -98,9 +111,16 @@ export function AdminProfilePanel({
   const [productSaving, setProductSaving] = useState(false);
   const productImageInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Video state
+  // Banner media (Video or Image) state
   const [videoUploading, setVideoUploading] = useState(false);
   const [videoError, setVideoError] = useState('');
+  const [bannerMediaDuration, setBannerMediaDuration] = useState('5');
+  const [bannerMaxLoops, setBannerMaxLoops] = useState('');
+  const [bannerExpiresAt, setBannerExpiresAt] = useState('');
+  const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
+  const [editBannerDuration, setEditBannerDuration] = useState('5');
+  const [editBannerLoops, setEditBannerLoops] = useState('');
+  const [editBannerExpires, setEditBannerExpires] = useState('');
   const videoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Promo state
@@ -285,9 +305,33 @@ export function AdminProfilePanel({
     }
   };
 
-  /* ---------------- VIDEO HANDLERS ---------------- */
+  /* ---------------- BANNER MEDIA (VIDEO & IMAGE) HANDLERS ---------------- */
 
-  const handleVideoFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+  const toDatetimeLocalValue = (timestampMs: number | null): string => {
+    if (!timestampMs) return '';
+    const d = new Date(timestampMs);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+      d.getHours()
+    )}:${pad(d.getMinutes())}`;
+  };
+
+  const formatExpiryLabel = (timestampMs: number | null): string => {
+    if (!timestampMs) return 'Müddətsiz';
+    try {
+      return new Intl.DateTimeFormat('az-AZ', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date(timestampMs));
+    } catch {
+      return new Date(timestampMs).toLocaleString();
+    }
+  };
+
+  const handleBannerFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
@@ -296,35 +340,126 @@ export function AdminProfilePanel({
 
     if (videos.length >= MAX_BANNER_VIDEOS) {
       sound('error');
-      setVideoError(`Maksimum ${MAX_BANNER_VIDEOS} video əlavə etmək mümkündür.`);
+      setVideoError(`Maksimum ${MAX_BANNER_VIDEOS} video və ya şəkil əlavə etmək mümkündür.`);
       return;
     }
 
-    if (!file.type.startsWith('video/')) {
+    const isVideo = file.type.startsWith('video/');
+    const isImage = file.type.startsWith('image/');
+
+    if (!isVideo && !isImage) {
       sound('error');
-      setVideoError('Zəhmət olmasa yalnız video faylı seçin.');
+      setVideoError('Zəhmət olmasa yalnız video və ya şəkil faylı seçin.');
+      return;
+    }
+
+    const parsedLoops =
+      bannerMaxLoops.trim() === '' ? null : Math.floor(Number(bannerMaxLoops));
+    if (parsedLoops !== null && (!Number.isFinite(parsedLoops) || parsedLoops < 1)) {
+      sound('error');
+      setVideoError('Döngü sayı ən azı 1 olmalıdır (sınırsız üçün boş buraxın).');
+      return;
+    }
+
+    const parsedExpires =
+      bannerExpiresAt.trim() === '' ? null : new Date(bannerExpiresAt).getTime();
+    if (parsedExpires !== null && !Number.isFinite(parsedExpires)) {
+      sound('error');
+      setVideoError('Düzgün tarix seçin (müddətsiz üçün boş buraxın).');
       return;
     }
 
     setVideoUploading(true);
     try {
-      const duration = await readVideoDuration(file);
-      if (duration > MAX_VIDEO_DURATION_SEC + 0.5) {
-        sound('error');
-        setVideoError(
-          `Bu video ${duration.toFixed(1)} saniyədir. Maksimum icazə verilən müddət ${MAX_VIDEO_DURATION_SEC} saniyədir.`
-        );
-        return;
+      let finalDuration = 5;
+
+      if (isVideo) {
+        const videoDur = await readVideoDuration(file);
+        if (videoDur > MAX_VIDEO_DURATION_SEC + 0.5) {
+          sound('error');
+          setVideoError(
+            `Bu video ${videoDur.toFixed(1)} saniyədir. Maksimum icazə verilən müddət ${MAX_VIDEO_DURATION_SEC} saniyədir.`
+          );
+          return;
+        }
+        finalDuration = Math.min(MAX_VIDEO_DURATION_SEC, Number(videoDur.toFixed(1)));
+      } else {
+        const chosenDur = Number(bannerMediaDuration.replace(',', '.'));
+        if (!Number.isFinite(chosenDur) || chosenDur < 1 || chosenDur > MAX_VIDEO_DURATION_SEC) {
+          sound('error');
+          setVideoError(
+            `Şəklin qalma müddəti 1 ilə ${MAX_VIDEO_DURATION_SEC} saniyə arasında olmalıdır.`
+          );
+          return;
+        }
+        finalDuration = Number(chosenDur.toFixed(1));
       }
 
-      await onAddVideo(file, Math.min(MAX_VIDEO_DURATION_SEC, Number(duration.toFixed(1))));
+      await onAddBannerMedia({
+        file,
+        mediaType: isImage ? 'image' : 'video',
+        duration: finalDuration,
+        maxLoops: parsedLoops,
+        expiresAt: parsedExpires,
+      });
+
       sound('success');
-      showToast('Video bannerə əlavə edildi.');
+      setBannerMaxLoops('');
+      setBannerExpiresAt('');
+      showToast(isImage ? 'Şəkil bannerə əlavə edildi.' : 'Video bannerə əlavə edildi.');
     } catch (err) {
       sound('error');
-      setVideoError(err instanceof Error ? err.message : 'Video yüklənərkən xəta baş verdi.');
+      setVideoError(err instanceof Error ? err.message : 'Fayl yüklənərkən xəta baş verdi.');
     } finally {
       setVideoUploading(false);
+    }
+  };
+
+  const handleStartEditBanner = (item: BannerVideoItem) => {
+    sound('click');
+    setEditingBannerId(item.id);
+    setEditBannerDuration(String(item.duration));
+    setEditBannerLoops(item.maxLoops !== null ? String(item.maxLoops) : '');
+    setEditBannerExpires(toDatetimeLocalValue(item.expiresAt));
+  };
+
+  const handleSaveBannerEdit = async (item: BannerVideoItem) => {
+    const parsedDur =
+      item.mediaType === 'image'
+        ? Number(editBannerDuration.replace(',', '.'))
+        : item.duration;
+    if (
+      item.mediaType === 'image' &&
+      (!Number.isFinite(parsedDur) || parsedDur < 1 || parsedDur > MAX_VIDEO_DURATION_SEC)
+    ) {
+      sound('error');
+      showToast(`Müddət 1 ilə ${MAX_VIDEO_DURATION_SEC} saniyə arasında olmalıdır.`, 'err');
+      return;
+    }
+
+    const parsedLoops =
+      editBannerLoops.trim() === '' ? null : Math.floor(Number(editBannerLoops));
+    if (parsedLoops !== null && (!Number.isFinite(parsedLoops) || parsedLoops < 1)) {
+      sound('error');
+      showToast('Döngü sayı ən azı 1 olmalıdır.', 'err');
+      return;
+    }
+
+    const parsedExpires =
+      editBannerExpires.trim() === '' ? null : new Date(editBannerExpires).getTime();
+
+    try {
+      await onUpdateBannerMedia(item.id, {
+        duration: Math.min(MAX_VIDEO_DURATION_SEC, Math.max(1, Number(parsedDur.toFixed(1)))),
+        maxLoops: parsedLoops,
+        expiresAt: parsedExpires,
+      });
+      sound('success');
+      setEditingBannerId(null);
+      showToast('Banner parametrləri yeniləndi.');
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Yeniləmək olmadı.', 'err');
     }
   };
 
@@ -332,10 +467,11 @@ export function AdminProfilePanel({
     try {
       await onDeleteVideo(id);
       sound('delete');
-      showToast('Video silindi.');
+      if (editingBannerId === id) setEditingBannerId(null);
+      showToast('Banner elementi silindi.');
     } catch (err) {
       sound('error');
-      showToast(err instanceof Error ? err.message : 'Videonu silmək olmadı.', 'err');
+      showToast(err instanceof Error ? err.message : 'Silmək olmadı.', 'err');
     }
   };
 
@@ -508,7 +644,7 @@ export function AdminProfilePanel({
 
   const tabs: { id: AdminTab; label: string; icon: typeof Package; count?: number }[] = [
     { id: 'products', label: 'Məhsullar', icon: Package, count: products.length },
-    { id: 'videos', label: 'Videolar', icon: Film, count: videos.length },
+    { id: 'videos', label: 'Video və Şəkil', icon: Film, count: videos.length },
     { id: 'promos', label: 'Promo kodlar', icon: Tag, count: promoCodes.length },
     { id: 'profile', label: 'Profil və Şifrə', icon: KeyRound },
   ];
@@ -926,27 +1062,27 @@ export function AdminProfilePanel({
           </div>
         )}
 
-        {/* ==================== VIDEOS TAB ==================== */}
+        {/* ==================== BANNER MEDIA (VIDEO & IMAGE) TAB ==================== */}
         {activeTab === 'videos' && (
           <div className="space-y-6">
-            <div className="rounded-2xl border border-[#ECE4E2] bg-white p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
+            <div className="space-y-5 rounded-2xl border border-[#ECE4E2] bg-white p-5 sm:p-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1 max-w-2xl">
                   <h2 className="font-display text-lg font-bold text-[#1A1413]">
-                    Üst video banner ({videos.length} / {MAX_BANNER_VIDEOS})
+                    Üst banner — Video və Şəkil ({videos.length} / {MAX_BANNER_VIDEOS})
                   </h2>
                   <p className="text-sm text-[#6B5F5D]">
-                    Əlavə etdiyiniz videolar saytın ən başında ardıcıl olaraq biri bitdikdə digərinə
-                    keçərək oynayır. Müştərilər bu videoları bağlaya bilməz, amma səsi açıb-bağlaya
-                    bilərlər. Hər video maksimum {MAX_VIDEO_DURATION_SEC} saniyə olmalıdır.
+                    İstər video (max {MAX_VIDEO_DURATION_SEC} san), istər şəkil əlavə edə
+                    bilərsiniz. Elementlər saytın ən başında ardıcıl olaraq biri bitdikdə digərinə
+                    keçir.
                   </p>
                 </div>
 
                 <input
                   ref={videoInputRef}
                   type="file"
-                  accept="video/*"
-                  onChange={handleVideoFileSelect}
+                  accept="video/*,image/*"
+                  onChange={handleBannerFileSelect}
                   className="hidden"
                 />
 
@@ -957,12 +1093,63 @@ export function AdminProfilePanel({
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#C81D11] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#9E140B] disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Plus className="h-4 w-4" />
-                  <span>{videoUploading ? 'Yüklənir...' : 'Video əlavə et'}</span>
+                  <span>{videoUploading ? 'Yüklənir...' : 'Video və ya şəkil əlavə et'}</span>
                 </button>
               </div>
 
+              {/* Upload options before selecting the file */}
+              <div className="grid gap-3 border-t border-[#F4ECEA] pt-4 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">
+                    Şəkil qalma müddəti (1–{MAX_VIDEO_DURATION_SEC} san)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max={MAX_VIDEO_DURATION_SEC}
+                    step="1"
+                    value={bannerMediaDuration}
+                    onChange={(e) => setBannerMediaDuration(e.target.value)}
+                    placeholder="5"
+                    className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 font-mono text-sm outline-none focus:border-[#C81D11] focus:bg-white tabular-nums"
+                  />
+                  <p className="text-[11px] text-[#8A7D7A]">
+                    Video seçsəniz öz müddəti götürülür (max {MAX_VIDEO_DURATION_SEC} san).
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">
+                    Döngü sayı (dəfə)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={bannerMaxLoops}
+                    onChange={(e) => setBannerMaxLoops(e.target.value)}
+                    placeholder="Boş = sınırsız"
+                    className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 font-mono text-sm outline-none focus:border-[#C81D11] focus:bg-white tabular-nums"
+                  />
+                  <p className="text-[11px] text-[#8A7D7A]">Boş qoyulsa sınırsız döngüdə qalır.</p>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">
+                    Bitmə tarixi və saatı
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={bannerExpiresAt}
+                    onChange={(e) => setBannerExpiresAt(e.target.value)}
+                    className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 font-mono text-xs outline-none focus:border-[#C81D11] focus:bg-white sm:text-sm"
+                  />
+                  <p className="text-[11px] text-[#8A7D7A]">Boş qoyulsa müddətsiz qalır.</p>
+                </div>
+              </div>
+
               {videoError && (
-                <p className="mt-3 text-xs font-semibold text-[#C81D11]" role="alert">
+                <p className="text-xs font-semibold text-[#C81D11]" role="alert">
                   {videoError}
                 </p>
               )}
@@ -972,55 +1159,154 @@ export function AdminProfilePanel({
               <div className="rounded-2xl border border-dashed border-[#D8CAC7] bg-white p-12 text-center">
                 <Film className="mx-auto mb-3 h-10 w-10 text-[#C81D11]/70" />
                 <p className="font-display text-base font-bold text-[#1A1413]">
-                  Hələ video əlavə edilməyib
+                  Hələ banner video və ya şəkil əlavə edilməyib
                 </p>
                 <p className="mt-1 text-sm text-[#6B5F5D]">
-                  Maksimum {MAX_BANNER_VIDEOS} ədəd, hər biri ən çox {MAX_VIDEO_DURATION_SEC} saniyəlik
-                  video yükləyə bilərsiniz.
+                  Maksimum {MAX_BANNER_VIDEOS} ədəd, hər biri ən çox {MAX_VIDEO_DURATION_SEC} saniyə.
                 </p>
               </div>
             ) : (
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {videos.map((v, idx) => (
-                  <div
-                    key={v.id}
-                    className="overflow-hidden rounded-2xl border border-[#ECE4E2] bg-white"
-                  >
+                {videos.map((v, idx) => {
+                  const expired = isBannerItemExpired(v.expiresAt);
+                  const isEditing = editingBannerId === v.id;
+
+                  return (
                     <div
-                      className="relative flex aspect-[16/9] items-center justify-center p-2"
-                      style={{
-                        background:
-                          'linear-gradient(125deg, #9E140B 0%, #C81D11 32%, #FFFFFF 32%, #FFFFFF 68%, #C81D11 68%, #9E140B 100%)',
-                      }}
+                      key={v.id}
+                      className="flex flex-col overflow-hidden rounded-2xl border border-[#ECE4E2] bg-white"
                     >
-                      <video
-                        src={v.url}
-                        controls
-                        playsInline
-                        preload="metadata"
-                        className="h-full max-w-full rounded-md bg-black/5 object-contain shadow-md"
-                      />
-                    </div>
-                    <div className="flex items-center justify-between gap-2 p-3.5">
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#1A1413] truncate">
-                          {idx + 1}. {v.name}
-                        </p>
-                        <p className="font-mono text-xs text-[#6B5F5D] tabular-nums">
-                          Müddət: {v.duration.toFixed(1)} san
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveVideo(v.id)}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E2D8D5] px-3 py-1.5 text-xs font-semibold text-[#C81D11] hover:bg-[#FDF2F1] shrink-0"
+                      <div
+                        className="relative flex aspect-[16/9] items-center justify-center p-2"
+                        style={{
+                          background:
+                            'linear-gradient(125deg, #9E140B 0%, #C81D11 32%, #FFFFFF 32%, #FFFFFF 68%, #C81D11 68%, #9E140B 100%)',
+                        }}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Sil</span>
-                      </button>
+                        {v.mediaType === 'image' ? (
+                          <img
+                            src={v.url}
+                            alt={v.name}
+                            referrerPolicy="no-referrer"
+                            className="h-full max-w-full rounded-md bg-black/5 object-contain shadow-md"
+                          />
+                        ) : (
+                          <video
+                            src={v.url}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            className="h-full max-w-full rounded-md bg-black/5 object-contain shadow-md"
+                          />
+                        )}
+                      </div>
+
+                      <div className="flex flex-1 flex-col gap-3 p-3.5">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-bold text-[#1A1413] truncate">
+                              {idx + 1}. {v.name}
+                            </p>
+                            <span className="shrink-0 font-mono text-[11px] font-bold text-[#C81D11]">
+                              {v.mediaType === 'image' ? 'Şəkil' : 'Video'}
+                            </span>
+                          </div>
+
+                          <p className="text-xs text-[#6B5F5D] tabular-nums">
+                            Müddət:{' '}
+                            <span className="font-mono font-semibold text-[#1A1413]">
+                              {v.duration.toFixed(1)} san
+                            </span>
+                            {' · '}
+                            Döngü:{' '}
+                            <span className="font-semibold text-[#1A1413]">
+                              {v.maxLoops !== null ? `${v.maxLoops} dəfə` : 'Sınırsız'}
+                            </span>
+                          </p>
+
+                          <p className="text-xs text-[#6B5F5D] tabular-nums">
+                            Bitmə:{' '}
+                            <span
+                              className={`font-semibold ${
+                                expired ? 'text-[#C81D11]' : 'text-[#1A1413]'
+                              }`}
+                            >
+                              {formatExpiryLabel(v.expiresAt)}
+                              {expired ? ' (Müddəti bitib)' : ''}
+                            </span>
+                          </p>
+                        </div>
+
+                        {isEditing ? (
+                          <div className="space-y-2 border-t border-[#F4ECEA] pt-3">
+                            {v.mediaType === 'image' && (
+                              <input
+                                type="number"
+                                min="1"
+                                max={MAX_VIDEO_DURATION_SEC}
+                                step="1"
+                                value={editBannerDuration}
+                                onChange={(e) => setEditBannerDuration(e.target.value)}
+                                placeholder={`Müddət (1-${MAX_VIDEO_DURATION_SEC} san)`}
+                                className="w-full rounded-md border border-[#E2D8D5] bg-[#FAF8F7] px-2.5 py-1.5 font-mono text-xs outline-none focus:border-[#C81D11]"
+                              />
+                            )}
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={editBannerLoops}
+                              onChange={(e) => setEditBannerLoops(e.target.value)}
+                              placeholder="Döngü sayı (boş = sınırsız)"
+                              className="w-full rounded-md border border-[#E2D8D5] bg-[#FAF8F7] px-2.5 py-1.5 font-mono text-xs outline-none focus:border-[#C81D11]"
+                            />
+                            <input
+                              type="datetime-local"
+                              value={editBannerExpires}
+                              onChange={(e) => setEditBannerExpires(e.target.value)}
+                              className="w-full rounded-md border border-[#E2D8D5] bg-[#FAF8F7] px-2.5 py-1.5 font-mono text-xs outline-none focus:border-[#C81D11]"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleSaveBannerEdit(v)}
+                                className="flex-1 rounded-lg bg-[#C81D11] px-3 py-1.5 text-xs font-bold text-white"
+                              >
+                                Yadda saxla
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingBannerId(null)}
+                                className="rounded-lg border border-[#E2D8D5] px-3 py-1.5 text-xs font-semibold text-[#6B5F5D]"
+                              >
+                                Ləğv et
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="mt-auto flex items-center justify-end gap-2 border-t border-[#F4ECEA] pt-3">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditBanner(v)}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E2D8D5] px-3 py-1.5 text-xs font-semibold text-[#1A1413] hover:bg-[#FAF8F7]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Redaktə et</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveVideo(v.id)}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E2D8D5] px-3 py-1.5 text-xs font-semibold text-[#C81D11] hover:bg-[#FDF2F1]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Sil</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
