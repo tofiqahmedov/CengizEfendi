@@ -1,0 +1,68 @@
+export interface MenuProduct {
+  id: string;
+  name: string;
+  price: number;
+  ingredients: string;
+  discountPercent: number; // 0 to 100
+  images: string[]; // 0 to 5 images (asset URL or data URL)
+  createdAt: number;
+}
+
+export type PromoDiscountType = 'percent' | 'fixed';
+
+export interface PromoCode {
+  id: string;
+  code: string; // Strictly case-sensitive
+  type: PromoDiscountType;
+  value: number; // % (0-100) or AZN
+  minOrder: number | null; // null = no limit
+  maxOrder: number | null; // null = no limit
+  createdAt: number;
+}
+
+export interface StoredBannerVideo {
+  id: string;
+  name: string;
+  duration: number; // seconds, <= 10
+  mimeType: string;
+  blob: Blob;
+  createdAt: number;
+}
+
+export interface BannerVideoItem {
+  id: string;
+  name: string;
+  duration: number;
+  url: string;
+  createdAt: number;
+}
+
+export interface CartItem {
+  productId: string;
+  quantity: number;
+}
+
+export interface AdminConfig {
+  password: string;
+  profileAvatar: string | null;
+  panelSoundEnabled: boolean;
+}
+
+export interface FlyingItem {
+  id: string;
+  image: string | null;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+}
+
+export interface PromoEvaluation {
+  valid: boolean;
+  discountAmount: number;
+  eligibleBase: number;
+  cappedByMax: boolean;
+  message: string;
+}
+
+export type AdminTab = 'products' | 'videos' | 'promos' | 'profile';

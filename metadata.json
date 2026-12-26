@@ -1,0 +1,6 @@
+{
+  "name": "Çiğköfteci Cengiz Efendi",
+  "description": "Çiğköfteci Cengiz Efendi restoran menyusu, pulsuz çatdırılma və WhatsApp ilə sürətli sifariş saytı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
