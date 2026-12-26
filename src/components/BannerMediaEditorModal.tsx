@@ -31,6 +31,13 @@ export interface BannerMediaEditorSavePayload {
   hotspots: BannerHotspot[];
 }
 
+export interface BannerMediaEditorEditPayload {
+  duration: number;
+  maxLoops: number | null;
+  expiresAt: number | null;
+  hotspots: BannerHotspot[];
+}
+
 interface BannerMediaEditorModalProps {
   open: boolean;
   mode: 'create' | 'edit-hotspots';
@@ -41,14 +48,17 @@ interface BannerMediaEditorModalProps {
   existingUrl?: string;
   existingName?: string;
   existingDuration?: number;
+  existingMaxLoops?: number | null;
+  existingExpiresAt?: number | null;
   existingHotspots?: BannerHotspot[];
   initialImageDuration?: string;
   initialMaxLoops?: string;
   initialExpiresAt?: string;
+  autoStartDrawing?: boolean;
   defaultWhatsappDisplay: string;
   onClose: () => void;
   onSaveNew?: (payload: BannerMediaEditorSavePayload) => Promise<void>;
-  onSaveHotspots?: (hotspots: BannerHotspot[]) => Promise<void>;
+  onSaveEdit?: (payload: BannerMediaEditorEditPayload) => Promise<void>;
 }
 
 type DragTarget = 'start' | 'end' | 'window' | null;
@@ -61,14 +71,17 @@ export function BannerMediaEditorModal({
   existingUrl = '',
   existingName = '',
   existingDuration = 5,
+  existingMaxLoops = null,
+  existingExpiresAt = null,
   existingHotspots = [],
   initialImageDuration = '5',
   initialMaxLoops = '',
   initialExpiresAt = '',
+  autoStartDrawing = false,
   defaultWhatsappDisplay,
   onClose,
   onSaveNew,
-  onSaveHotspots,
+  onSaveEdit,
 }: BannerMediaEditorModalProps) {
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [videoTotalDuration, setVideoTotalDuration] = useState<number>(existingDuration || 0);
@@ -121,18 +134,24 @@ export function BannerMediaEditorModal({
   useEffect(() => {
     if (!open) return;
 
+    const toLocal = (ts: number | null) => {
+      if (!ts) return '';
+      const d = new Date(ts);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+        d.getHours()
+      )}:${pad(d.getMinutes())}`;
+    };
+
     setErrorText('');
     setStatusText('');
     setProcessing('idle');
     setProgressRatio(0);
     setDraftRect(null);
     draftRectRef.current = null;
-    setIsDrawingMode(false);
+    setIsDrawingMode(Boolean(autoStartDrawing));
     setIsPlaying(false);
     setCurrentTime(0);
-    setImageDuration(initialImageDuration || '5');
-    setMaxLoops(initialMaxLoops || '');
-    setExpiresAt(initialExpiresAt || '');
 
     if (mode === 'edit-hotspots') {
       const cloned = existingHotspotsRef.current.map((h) => ({ ...h }));
@@ -140,11 +159,17 @@ export function BannerMediaEditorModal({
       setSelectedHotspotId(cloned[0]?.id ?? null);
       setPreviewUrl(existingUrl);
       setVideoTotalDuration(existingDuration || 0);
+      setImageDuration(String(existingDuration || 5));
+      setMaxLoops(existingMaxLoops !== null && existingMaxLoops !== undefined ? String(existingMaxLoops) : '');
+      setExpiresAt(toLocal(existingExpiresAt ?? null));
       setTrimStart(0);
       setTrimEnd(Math.min(MAX_VIDEO_DURATION_SEC, existingDuration || MAX_VIDEO_DURATION_SEC));
       return;
     }
 
+    setImageDuration(initialImageDuration || '5');
+    setMaxLoops(initialMaxLoops || '');
+    setExpiresAt(initialExpiresAt || '');
     setHotspots([]);
     setSelectedHotspotId(null);
 
@@ -163,7 +188,19 @@ export function BannerMediaEditorModal({
       abortRef.current?.abort();
       URL.revokeObjectURL(objectUrl);
     };
-  }, [open, mode, file, existingUrl, existingDuration, initialImageDuration, initialMaxLoops, initialExpiresAt]);
+  }, [
+    open,
+    mode,
+    file,
+    existingUrl,
+    existingDuration,
+    existingMaxLoops,
+    existingExpiresAt,
+    autoStartDrawing,
+    initialImageDuration,
+    initialMaxLoops,
+    initialExpiresAt,
+  ]);
 
   if (!open) return null;
 
@@ -466,22 +503,6 @@ export function BannerMediaEditorModal({
     const validatedHotspots = validateAndNormalizeHotspots();
     if (!validatedHotspots) return;
 
-    if (mode === 'edit-hotspots') {
-      if (!onSaveHotspots) return;
-      setProcessing('saving');
-      try {
-        await onSaveHotspots(validatedHotspots);
-        onClose();
-      } catch (err) {
-        setErrorText(err instanceof Error ? err.message : 'Düymələri yadda saxlamaq olmadı.');
-      } finally {
-        setProcessing('idle');
-      }
-      return;
-    }
-
-    if (!file || !onSaveNew) return;
-
     const parsedLoops = maxLoops.trim() === '' ? null : Math.floor(Number(maxLoops));
     if (parsedLoops !== null && (!Number.isFinite(parsedLoops) || parsedLoops < 1)) {
       setErrorText('Döngü sayı ən azı 1 olmalıdır (sınırsız üçün boş buraxın).');
@@ -493,6 +514,36 @@ export function BannerMediaEditorModal({
       setErrorText('Düzgün tarix seçin (müddətsiz üçün boş buraxın).');
       return;
     }
+
+    if (mode === 'edit-hotspots') {
+      if (!onSaveEdit) return;
+      let nextDuration = Math.min(MAX_VIDEO_DURATION_SEC, Math.max(1, existingDuration || 5));
+      if (mediaType === 'image') {
+        const chosenDur = Number(imageDuration.replace(',', '.'));
+        if (!Number.isFinite(chosenDur) || chosenDur < 1 || chosenDur > MAX_VIDEO_DURATION_SEC) {
+          setErrorText(`Şəklin qalma müddəti 1 ilə ${MAX_VIDEO_DURATION_SEC} saniyə arasında olmalıdır.`);
+          return;
+        }
+        nextDuration = Number(chosenDur.toFixed(1));
+      }
+      setProcessing('saving');
+      try {
+        await onSaveEdit({
+          duration: nextDuration,
+          maxLoops: parsedLoops,
+          expiresAt: parsedExpires,
+          hotspots: validatedHotspots,
+        });
+        onClose();
+      } catch (err) {
+        setErrorText(err instanceof Error ? err.message : 'Dəyişiklikləri yadda saxlamaq olmadı.');
+      } finally {
+        setProcessing('idle');
+      }
+      return;
+    }
+
+    if (!file || !onSaveNew) return;
 
     if (videoRef.current && !videoRef.current.paused) {
       videoRef.current.pause();
@@ -562,7 +613,7 @@ export function BannerMediaEditorModal({
 
   const titleText =
     mode === 'edit-hotspots'
-      ? `Düymələri redaktə et${existingName ? ` — ${existingName}` : ''}`
+      ? `Banneri redaktə et və düymə əlavə et${existingName ? ` — ${existingName}` : ''}`
       : mediaType === 'video'
         ? 'Videonu kəs və düymə əlavə et'
         : 'Şəkilə düymə əlavə et';
@@ -1004,57 +1055,55 @@ export function BannerMediaEditorModal({
                 )}
               </div>
 
-              {/* Upload Settings (only when creating a new banner item) */}
-              {mode === 'create' && (
-                <div className="space-y-3 rounded-xl border border-[#ECE4E2] bg-white p-4">
-                  <h3 className="text-sm font-bold text-[#1A1413]">Banner parametrləri</h3>
+              {/* Banner Settings (shown in BOTH create and edit modes) */}
+              <div className="space-y-3 rounded-xl border border-[#ECE4E2] bg-white p-4">
+                <h3 className="text-sm font-bold text-[#1A1413]">Banner parametrləri</h3>
 
-                  {mediaType === 'image' && (
-                    <div className="space-y-1">
-                      <label className="block text-xs font-bold text-[#6B5F5D]">
-                        Şəklin qalma müddəti (1–{MAX_VIDEO_DURATION_SEC} san)
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max={MAX_VIDEO_DURATION_SEC}
-                        step="1"
-                        value={imageDuration}
-                        onChange={(e) => setImageDuration(e.target.value)}
-                        className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 font-mono text-sm tabular-nums outline-none focus:border-[#C81D11] focus:bg-white"
-                      />
-                    </div>
-                  )}
-
+                {mediaType === 'image' && (
                   <div className="space-y-1">
                     <label className="block text-xs font-bold text-[#6B5F5D]">
-                      Döngü sayı (dəfə)
+                      Şəklin qalma müddəti (1–{MAX_VIDEO_DURATION_SEC} san)
                     </label>
                     <input
                       type="number"
                       min="1"
+                      max={MAX_VIDEO_DURATION_SEC}
                       step="1"
-                      value={maxLoops}
-                      onChange={(e) => setMaxLoops(e.target.value)}
-                      placeholder="Boş = sınırsız"
+                      value={imageDuration}
+                      onChange={(e) => setImageDuration(e.target.value)}
                       className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 font-mono text-sm tabular-nums outline-none focus:border-[#C81D11] focus:bg-white"
                     />
                   </div>
+                )}
 
-                  <div className="space-y-1">
-                    <label className="block text-xs font-bold text-[#6B5F5D]">
-                      Bitmə tarixi və saatı
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={expiresAt}
-                      onChange={(e) => setExpiresAt(e.target.value)}
-                      className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 font-mono text-xs outline-none focus:border-[#C81D11] focus:bg-white sm:text-sm"
-                    />
-                    <p className="text-[11px] text-[#8A7D7A]">Boş qoyulsa müddətsiz qalır.</p>
-                  </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">
+                    Döngü sayı (dəfə)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={maxLoops}
+                    onChange={(e) => setMaxLoops(e.target.value)}
+                    placeholder="Boş = sınırsız"
+                    className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 font-mono text-sm tabular-nums outline-none focus:border-[#C81D11] focus:bg-white"
+                  />
                 </div>
-              )}
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">
+                    Bitmə tarixi və saatı
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={expiresAt}
+                    onChange={(e) => setExpiresAt(e.target.value)}
+                    className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 font-mono text-xs outline-none focus:border-[#C81D11] focus:bg-white sm:text-sm"
+                  />
+                  <p className="text-[11px] text-[#8A7D7A]">Boş qoyulsa müddətsiz qalır.</p>
+                </div>
+              </div>
 
               {/* Live Trimming / Upload Progress */}
               {isBusy && (
@@ -1127,7 +1176,7 @@ export function BannerMediaEditorModal({
                 <span>Gözləyin...</span>
               </>
             ) : mode === 'edit-hotspots' ? (
-              <span>Düymələri yadda saxla</span>
+              <span>Yadda saxla</span>
             ) : needsTrim ? (
               <>
                 <Scissors className="h-4 w-4" />

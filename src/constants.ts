@@ -20,7 +20,6 @@ export function normalizePhoneToE164(phone: string): string {
 }
 
 export const MAX_PRODUCT_IMAGES = 5;
-export const MAX_BANNER_VIDEOS = 10;
 export const MAX_VIDEO_DURATION_SEC = 20;
 
 export function isBannerItemExpired(expiresAt: number | null | undefined, nowMs = Date.now()): boolean {

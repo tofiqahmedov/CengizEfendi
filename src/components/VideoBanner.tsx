@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, MessageCircle, Phone, Truck, Volume2, VolumeX } from 'lucide-react';
+import {
+  ArrowDown,
+  ChevronLeft,
+  ChevronRight,
+  MessageCircle,
+  Phone,
+  Truck,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   BRAND_NAME,
   CHEF_HEAD_RED_URL,
@@ -23,11 +32,40 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(true);
   const [progress, setProgress] = useState(0);
+  const [navCooldown, setNavCooldown] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const advancingRef = useRef(false);
+  const navCooldownRef = useRef<number | null>(null);
+  const lastManualNavRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (navCooldownRef.current) window.clearTimeout(navCooldownRef.current);
+    };
+  }, []);
+
+  const handleManualStep = (direction: -1 | 1) => {
+    if (playableItems.length <= 1) return;
+    const now = Date.now();
+    if (now - lastManualNavRef.current < 1000) return;
+
+    lastManualNavRef.current = now;
+    setNavCooldown(true);
+    if (navCooldownRef.current) window.clearTimeout(navCooldownRef.current);
+    navCooldownRef.current = window.setTimeout(() => {
+      setNavCooldown(false);
+    }, 1000);
+
+    const nextIdx = (activeIndex + direction + playableItems.length) % playableItems.length;
+    const nextItem = playableItems[nextIdx];
+    if (nextItem) {
+      setActiveItemId(nextItem.id);
+      setProgress(0);
+    }
+  };
 
   const whatsappE164 = normalizePhoneToE164(whatsappDisplay);
 
@@ -365,6 +403,31 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                     })}
                   </div>
                 </div>
+
+                {/* Left & Right navigation buttons with 1-second cooldown */}
+                {playableItems.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={navCooldown}
+                      onClick={() => handleManualStep(-1)}
+                      aria-label="Əvvəlki video və ya şəkil"
+                      className="absolute -left-2 top-1/2 z-40 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#C81D11]/95 text-white shadow-lg transition hover:bg-[#9E140B] active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 sm:-left-5"
+                    >
+                      <ChevronLeft className="h-5 w-5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={navCooldown}
+                      onClick={() => handleManualStep(1)}
+                      aria-label="Növbəti video və ya şəkil"
+                      className="absolute -right-2 top-1/2 z-40 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#C81D11]/95 text-white shadow-lg transition hover:bg-[#9E140B] active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 sm:-right-5"
+                    >
+                      <ChevronRight className="h-5 w-5" />
+                    </button>
+                  </>
+                )}
               </div>
 
               {/* RIGHT SIDE DESIGN */}

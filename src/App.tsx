@@ -320,7 +320,12 @@ export default function App() {
 
   const handleUpdateBannerMedia = async (
     id: string,
-    updates: { duration: number; maxLoops: number | null; expiresAt: number | null }
+    updates: {
+      duration: number;
+      maxLoops: number | null;
+      expiresAt: number | null;
+      hotspots?: BannerHotspot[];
+    }
   ) => {
     await updateBannerMediaSettings(id, updates);
     setVideos((prev) =>
@@ -331,6 +336,7 @@ export default function App() {
               duration: updates.duration,
               maxLoops: updates.maxLoops,
               expiresAt: updates.expiresAt,
+              hotspots: updates.hotspots !== undefined ? updates.hotspots : item.hotspots,
             }
           : item
       )

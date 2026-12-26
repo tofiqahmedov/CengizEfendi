@@ -24,7 +24,6 @@ import {
   BRAND_NAME,
   CHEF_HEAD_RED_URL,
   MAIN_LOGO_URL,
-  MAX_BANNER_VIDEOS,
   MAX_PRODUCT_IMAGES,
   MAX_VIDEO_DURATION_SEC,
   formatAZN,
@@ -36,6 +35,7 @@ import { uploadImageWithFallback } from '../utils/storage';
 import { hashPassword, verifyPasswordAgainstStored } from '../utils/supabase';
 import {
   BannerMediaEditorModal,
+  type BannerMediaEditorEditPayload,
   type BannerMediaEditorSavePayload,
 } from './BannerMediaEditorModal';
 import type {
@@ -68,7 +68,12 @@ interface AdminProfilePanelProps {
   }) => Promise<void>;
   onUpdateBannerMedia: (
     id: string,
-    updates: { duration: number; maxLoops: number | null; expiresAt: number | null }
+    updates: {
+      duration: number;
+      maxLoops: number | null;
+      expiresAt: number | null;
+      hotspots?: BannerHotspot[];
+    }
   ) => Promise<void>;
   onUpdateBannerHotspots: (id: string, hotspots: BannerHotspot[]) => Promise<void>;
   onDeleteVideo: (id: string) => Promise<void>;
@@ -136,12 +141,14 @@ export function AdminProfilePanel({
     mediaType: BannerMediaType;
     file: File | null;
     targetItem: BannerVideoItem | null;
+    autoStartDrawing: boolean;
   }>({
     open: false,
     mode: 'create',
     mediaType: 'image',
     file: null,
     targetItem: null,
+    autoStartDrawing: false,
   });
   const videoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -360,12 +367,6 @@ export function AdminProfilePanel({
 
     setVideoError('');
 
-    if (videos.length >= MAX_BANNER_VIDEOS) {
-      sound('error');
-      setVideoError(`Maksimum ${MAX_BANNER_VIDEOS} video və ya şəkil əlavə etmək mümkündür.`);
-      return;
-    }
-
     const isVideo = file.type.startsWith('video/');
     const isImage = file.type.startsWith('image/');
 
@@ -383,6 +384,7 @@ export function AdminProfilePanel({
       mediaType: isImage ? 'image' : 'video',
       file,
       targetItem: null,
+      autoStartDrawing: false,
     });
   };
 
@@ -399,7 +401,7 @@ export function AdminProfilePanel({
     }
   };
 
-  const handleOpenHotspotsEditor = (item: BannerVideoItem) => {
+  const handleOpenHotspotsEditor = (item: BannerVideoItem, startDrawing = false) => {
     sound('click');
     setEditorState({
       open: true,
@@ -407,14 +409,33 @@ export function AdminProfilePanel({
       mediaType: item.mediaType,
       file: null,
       targetItem: item,
+      autoStartDrawing: startDrawing,
     });
   };
 
-  const handleSaveHotspotsFromEditor = async (hotspots: BannerHotspot[]) => {
+  const handleSaveEditFromEditor = async (payload: BannerMediaEditorEditPayload) => {
     if (!editorState.targetItem) return;
-    await onUpdateBannerHotspots(editorState.targetItem.id, hotspots);
+    const item = editorState.targetItem;
+    const hadHotspotsChange =
+      JSON.stringify(payload.hotspots) !== JSON.stringify(item.hotspots || []);
+    const settingsChanged =
+      payload.duration !== item.duration ||
+      payload.maxLoops !== item.maxLoops ||
+      payload.expiresAt !== item.expiresAt;
+
+    if (hadHotspotsChange && !settingsChanged) {
+      await onUpdateBannerHotspots(item.id, payload.hotspots);
+    } else if (hadHotspotsChange) {
+      await onUpdateBannerMedia(item.id, payload);
+    } else {
+      await onUpdateBannerMedia(item.id, {
+        duration: payload.duration,
+        maxLoops: payload.maxLoops,
+        expiresAt: payload.expiresAt,
+      });
+    }
     sound('success');
-    showToast('Banner düymələri yeniləndi.');
+    showToast('Banner və düymələr yeniləndi.');
   };
 
   const handleStartEditBanner = (item: BannerVideoItem) => {
@@ -1071,7 +1092,7 @@ export function AdminProfilePanel({
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1 max-w-2xl">
                   <h2 className="font-display text-lg font-bold text-[#1A1413]">
-                    Üst banner — Video və Şəkil ({videos.length} / {MAX_BANNER_VIDEOS})
+                    Üst banner — Video və Şəkil ({videos.length})
                   </h2>
                   <p className="text-sm text-[#6B5F5D]">
                     İstənilən uzunluqda video seçə bilərsiniz — yükləməzdən əvvəl başdan-sondan
@@ -1090,7 +1111,7 @@ export function AdminProfilePanel({
 
                 <button
                   type="button"
-                  disabled={videoUploading || videos.length >= MAX_BANNER_VIDEOS}
+                  disabled={videoUploading}
                   onClick={() => videoInputRef.current?.click()}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#C81D11] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#9E140B] disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
@@ -1165,7 +1186,8 @@ export function AdminProfilePanel({
                   Hələ banner video və ya şəkil əlavə edilməyib
                 </p>
                 <p className="mt-1 text-sm text-[#6B5F5D]">
-                  Maksimum {MAX_BANNER_VIDEOS} ədəd, hər biri ən çox {MAX_VIDEO_DURATION_SEC} saniyə.
+                  İstədiyiniz qədər video və ya şəkil əlavə edə bilərsiniz (hər biri ən çox{' '}
+                  {MAX_VIDEO_DURATION_SEC} saniyə).
                 </p>
               </div>
             ) : (
@@ -1295,7 +1317,7 @@ export function AdminProfilePanel({
                           <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 border-t border-[#F4ECEA] pt-3">
                             <button
                               type="button"
-                              onClick={() => handleOpenHotspotsEditor(v)}
+                              onClick={() => handleOpenHotspotsEditor(v, true)}
                               className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C81D11]/40 bg-[#FDF2F1] px-2.5 py-1.5 text-xs font-bold text-[#C81D11] hover:bg-[#FCE5E3]"
                             >
                               <MousePointerClick className="h-3.5 w-3.5" />
@@ -1303,7 +1325,7 @@ export function AdminProfilePanel({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleStartEditBanner(v)}
+                              onClick={() => handleOpenHotspotsEditor(v, false)}
                               className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E2D8D5] px-2.5 py-1.5 text-xs font-semibold text-[#1A1413] hover:bg-[#FAF8F7]"
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -1719,16 +1741,25 @@ export function AdminProfilePanel({
         existingUrl={editorState.targetItem?.url}
         existingName={editorState.targetItem?.name}
         existingDuration={editorState.targetItem?.duration}
+        existingMaxLoops={editorState.targetItem?.maxLoops ?? null}
+        existingExpiresAt={editorState.targetItem?.expiresAt ?? null}
         existingHotspots={editorState.targetItem?.hotspots || []}
         initialImageDuration={bannerMediaDuration}
         initialMaxLoops={bannerMaxLoops}
         initialExpiresAt={bannerExpiresAt}
+        autoStartDrawing={editorState.autoStartDrawing}
         defaultWhatsappDisplay={config.whatsappDisplay}
         onClose={() =>
-          setEditorState((prev) => ({ ...prev, open: false, file: null, targetItem: null }))
+          setEditorState((prev) => ({
+            ...prev,
+            open: false,
+            file: null,
+            targetItem: null,
+            autoStartDrawing: false,
+          }))
         }
         onSaveNew={handleSaveNewFromEditor}
-        onSaveHotspots={handleSaveHotspotsFromEditor}
+        onSaveEdit={handleSaveEditFromEditor}
       />
     </div>
   );
