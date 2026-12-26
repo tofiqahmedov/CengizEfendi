@@ -16,12 +16,11 @@ import {
   BRAND_NAME,
   CHEF_HEAD_RED_URL,
   MAIN_LOGO_URL,
-  WHATSAPP_DISPLAY,
-  WHATSAPP_E164,
   buildWhatsAppReceipt,
   evaluatePromoCode,
   formatAZN,
   getDiscountedPrice,
+  normalizePhoneToE164,
 } from '../constants';
 import type { CartItem, MenuProduct, PromoCode } from '../types';
 
@@ -32,6 +31,7 @@ interface CartDrawerProps {
   products: MenuProduct[];
   promoCodes: PromoCode[];
   appliedPromo: PromoCode | null;
+  whatsappDisplay: string;
   onApplyPromo: (promo: PromoCode | null) => void;
   onUpdateQty: (productId: string, delta: number) => void;
   onRemoveItem: (productId: string) => void;
@@ -45,6 +45,7 @@ export function CartDrawer({
   products,
   promoCodes,
   appliedPromo,
+  whatsappDisplay,
   onApplyPromo,
   onUpdateQty,
   onRemoveItem,
@@ -90,6 +91,7 @@ export function CartDrawer({
     customerName,
     customerAddress,
     customerNote,
+    whatsappDisplay,
   });
 
   const handleApplyPromo = () => {
@@ -134,7 +136,8 @@ export function CartDrawer({
     }
   };
 
-  const whatsappHref = `https://wa.me/${WHATSAPP_E164}?text=${encodeURIComponent(receiptText)}`;
+  const whatsappE164 = normalizePhoneToE164(whatsappDisplay);
+  const whatsappHref = `https://wa.me/${whatsappE164}?text=${encodeURIComponent(receiptText)}`;
 
   return (
     <div
@@ -478,7 +481,7 @@ export function CartDrawer({
             <p className="text-center text-[11px] font-medium text-[#6B5F5D]">
               Sifariş hazır çek mesajı ilə{' '}
               <span className="font-mono font-bold text-[#1A1413] tabular-nums">
-                {WHATSAPP_DISPLAY}
+                {whatsappDisplay}
               </span>{' '}
               nömrəsinə açılacaq.
             </p>

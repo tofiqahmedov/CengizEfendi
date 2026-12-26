@@ -11,25 +11,28 @@ import { VideoBanner } from './components/VideoBanner';
 import {
   BRAND_NAME,
   CHEF_HEAD_RED_URL,
-  DEFAULT_ADMIN_PASSWORD,
   MAIN_LOGO_URL,
   SAMPLE_PRODUCTS,
   WHATSAPP_DISPLAY,
-  WHATSAPP_E164,
   formatAZN,
   getDiscountedPrice,
+  normalizePhoneToE164,
 } from './constants';
 import { playPanelSound } from './utils/sounds';
 import {
-  deleteBannerVideoById,
+  REALTIME_SYNC_CHANNEL,
+  REALTIME_SYNC_EVENT,
+  deleteBannerVideoFromSupabase,
   deleteProductById,
   deletePromoCodeById,
   loadAdminState,
-  putBannerVideo,
   putProduct,
   putPromoCode,
   saveAdminConfig,
+  setActiveSyncChannel,
+  uploadBannerVideoToSupabase,
 } from './utils/storage';
+import { supabase, verifyPasswordAgainstStored } from './utils/supabase';
 import type {
   AdminConfig,
   BannerVideoItem,
@@ -37,7 +40,6 @@ import type {
   FlyingItem,
   MenuProduct,
   PromoCode,
-  StoredBannerVideo,
 } from './types';
 
 export default function App() {
@@ -46,16 +48,18 @@ export default function App() {
   const [isInitialSplash, setIsInitialSplash] = useState(true);
   const [splashLabel, setSplashLabel] = useState('Səhifə yüklənir...');
 
-  // Persisted owner/profile-panel data (loaded from IndexedDB)
+  // Persisted owner/profile-panel data (loaded from Supabase)
   const [config, setConfig] = useState<AdminConfig>({
-    password: DEFAULT_ADMIN_PASSWORD,
+    passwordHash: 'REPLACE_WITH_BCRYPT_HASH',
     profileAvatar: null,
     panelSoundEnabled: true,
+    whatsappDisplay: WHATSAPP_DISPLAY,
   });
+  const activeWhatsappDisplay = config.whatsappDisplay?.trim() || WHATSAPP_DISPLAY;
+  const activeWhatsappE164 = normalizePhoneToE164(activeWhatsappDisplay);
   const [products, setProducts] = useState<MenuProduct[]>(SAMPLE_PRODUCTS);
   const [promoCodes, setPromoCodes] = useState<PromoCode[]>([]);
   const [videos, setVideos] = useState<BannerVideoItem[]>([]);
-  const videoUrlsRef = useRef<string[]>([]);
 
   // Transient customer session state (CLEARED on page reload/re-entry!)
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -80,36 +84,80 @@ export default function App() {
     }, durationMs);
   }, []);
 
-  // Load persisted profile-panel state & run exact 2-second initial splash
+  // Load persisted profile-panel state from Supabase + subscribe for real-time cross-device updates
   useEffect(() => {
     let active = true;
+    let debounceTimer: number | null = null;
 
-    loadAdminState().then((state) => {
-      if (!active) return;
+    const applyLatestState = async () => {
+      const state = await loadAdminState();
+      if (!active || state.syncError) return;
       setConfig(state.config);
       setProducts(state.products);
       setPromoCodes(state.promoCodes);
+      setVideos(state.videos);
+    };
 
-      // Convert stored video blobs to object URLs
-      const created: BannerVideoItem[] = state.videos.map((v) => ({
-        id: v.id,
-        name: v.name,
-        duration: v.duration,
-        createdAt: v.createdAt,
-        url: URL.createObjectURL(v.blob),
-      }));
-      videoUrlsRef.current = created.map((v) => v.url);
-      setVideos(created);
-    });
+    const scheduleSync = () => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        applyLatestState().catch(() => {});
+      }, 250);
+    };
 
+    // Initial load
+    applyLatestState();
+
+    // Exact 2-second initial splash
     const splashTimer = window.setTimeout(() => {
       if (active) setSplashVisible(false);
     }, 2000);
 
+    // 1. Live Broadcast channel (works instantly across devices even without publication SQL)
+    const syncChannel = supabase
+      .channel(REALTIME_SYNC_CHANNEL)
+      .on('broadcast', { event: REALTIME_SYNC_EVENT }, () => {
+        scheduleSync();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'admin_config' }, () => {
+        scheduleSync();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => {
+        scheduleSync();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'product_images' }, () => {
+        scheduleSync();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'promo_codes' }, () => {
+        scheduleSync();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'banner_videos' }, () => {
+        scheduleSync();
+      })
+      .subscribe();
+
+    setActiveSyncChannel(syncChannel);
+
+    // Also re-sync immediately when returning to the tab or reconnecting
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') scheduleSync();
+    };
+    const handleFocus = () => scheduleSync();
+    const handleOnline = () => scheduleSync();
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+
     return () => {
       active = false;
       window.clearTimeout(splashTimer);
-      videoUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+      setActiveSyncChannel(null);
+      supabase.removeChannel(syncChannel);
     };
   }, []);
 
@@ -206,10 +254,11 @@ export default function App() {
     menuSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  /* ---------------- ADMIN PERSISTENCE HANDLERS ---------------- */
+  /* ---------------- ADMIN PERSISTENCE HANDLERS (SUPABASE) ---------------- */
 
-  const handleVerifyPassword = (inputPassword: string): boolean => {
-    if (inputPassword === config.password) {
+  const handleVerifyPassword = async (inputPassword: string): Promise<boolean> => {
+    const ok = await verifyPasswordAgainstStored(inputPassword, config.passwordHash);
+    if (ok) {
       playPanelSound('open', config.panelSoundEnabled);
       setPasswordModalOpen(false);
       showTransitionSplash('Profil paneli açılır...', 650);
@@ -230,8 +279,8 @@ export default function App() {
   };
 
   const handleUpdateConfig = async (next: AdminConfig) => {
-    setConfig(next);
     await saveAdminConfig(next);
+    setConfig(next);
   };
 
   const handleSaveProduct = async (product: MenuProduct) => {
@@ -254,39 +303,15 @@ export default function App() {
   };
 
   const handleAddVideo = async (file: File, duration: number) => {
-    const stored: StoredBannerVideo = {
-      id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: file.name,
-      duration,
-      mimeType: file.type || 'video/mp4',
-      blob: file,
-      createdAt: Date.now(),
-    };
-    await putBannerVideo(stored);
-    const objectUrl = URL.createObjectURL(file);
-    videoUrlsRef.current.push(objectUrl);
-    setVideos((prev) => [
-      ...prev,
-      {
-        id: stored.id,
-        name: stored.name,
-        duration: stored.duration,
-        url: objectUrl,
-        createdAt: stored.createdAt,
-      },
-    ]);
+    const created = await uploadBannerVideoToSupabase(file, duration);
+    setVideos((prev) => [...prev, created]);
   };
 
   const handleDeleteVideo = async (id: string) => {
-    await deleteBannerVideoById(id);
-    setVideos((prev) => {
-      const target = prev.find((v) => v.id === id);
-      if (target) {
-        URL.revokeObjectURL(target.url);
-        videoUrlsRef.current = videoUrlsRef.current.filter((u) => u !== target.url);
-      }
-      return prev.filter((v) => v.id !== id);
-    });
+    const target = videos.find((v) => v.id === id);
+    if (!target) return;
+    await deleteBannerVideoFromSupabase(target);
+    setVideos((prev) => prev.filter((v) => v.id !== id));
   };
 
   const handleSavePromo = async (promo: PromoCode) => {
@@ -407,7 +432,11 @@ export default function App() {
           {/* Main storefront content */}
           <main id="top" className="flex-1">
             {/* Uncloseable Top Banner Video Carousel / Red-and-White Hero */}
-            <VideoBanner videos={videos} onScrollToMenu={handleScrollToMenu} />
+            <VideoBanner
+              videos={videos}
+              whatsappDisplay={activeWhatsappDisplay}
+              onScrollToMenu={handleScrollToMenu}
+            />
 
             {/* Menu Section */}
             <section
@@ -498,7 +527,7 @@ export default function App() {
                   <p className="text-sm leading-relaxed text-[#6B5F5D]">
                     Sifariş düyməsinə basdıqda{' '}
                     <span className="font-mono font-bold text-[#1A1413] tabular-nums">
-                      {WHATSAPP_DISPLAY}
+                      {activeWhatsappDisplay}
                     </span>{' '}
                     nömrəsi hazır sifariş çeki ilə açılır.
                   </p>
@@ -528,13 +557,13 @@ export default function App() {
 
               <div className="flex flex-col items-start gap-2 sm:items-end">
                 <a
-                  href={`https://wa.me/${WHATSAPP_E164}`}
+                  href={`https://wa.me/${activeWhatsappE164}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-sm font-bold text-[#C81D11] transition hover:bg-[#FAF8F7]"
                 >
                   <MessageCircle className="h-4 w-4" />
-                  <span className="font-mono tabular-nums">{WHATSAPP_DISPLAY}</span>
+                  <span className="font-mono tabular-nums">{activeWhatsappDisplay}</span>
                 </a>
                 <p className="text-xs text-white/75">
                   © {new Date().getFullYear()} {BRAND_NAME}
@@ -574,6 +603,7 @@ export default function App() {
             products={products}
             promoCodes={promoCodes}
             appliedPromo={appliedPromo}
+            whatsappDisplay={activeWhatsappDisplay}
             onApplyPromo={setAppliedPromo}
             onUpdateQty={handleUpdateQty}
             onRemoveItem={handleRemoveCartItem}

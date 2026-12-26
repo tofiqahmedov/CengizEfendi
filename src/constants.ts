@@ -5,6 +5,20 @@ export const WHATSAPP_DISPLAY = '060-272-00-22';
 export const WHATSAPP_E164 = '994602720022';
 export const DEFAULT_ADMIN_PASSWORD = 'Çiyköfte20262027';
 
+export function normalizePhoneToE164(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (!digits) return WHATSAPP_E164;
+  // Convert 10-digit Azerbaijani local numbers starting with 0 (e.g. 0602720022) to 994602720022
+  if (digits.startsWith('0') && digits.length === 10) {
+    return `994${digits.slice(1)}`;
+  }
+  // Convert 9-digit Azerbaijani numbers without leading 0
+  if (!digits.startsWith('994') && digits.length === 9) {
+    return `994${digits}`;
+  }
+  return digits;
+}
+
 export const MAX_PRODUCT_IMAGES = 5;
 export const MAX_BANNER_VIDEOS = 10;
 export const MAX_VIDEO_DURATION_SEC = 10;
@@ -122,6 +136,7 @@ export interface ReceiptBuildInput {
   customerName: string;
   customerAddress: string;
   customerNote: string;
+  whatsappDisplay?: string;
 }
 
 export function buildWhatsAppReceipt({
@@ -131,6 +146,7 @@ export function buildWhatsAppReceipt({
   customerName,
   customerAddress,
   customerNote,
+  whatsappDisplay = WHATSAPP_DISPLAY,
 }: ReceiptBuildInput): string {
   const lines: string[] = [];
   const productMap = new Map(products.map((p) => [p.id, p]));
@@ -198,6 +214,6 @@ export function buildWhatsAppReceipt({
   }
 
   lines.push('-------------------------');
-  lines.push(`WhatsApp: ${WHATSAPP_DISPLAY}`);
+  lines.push(`WhatsApp: ${whatsappDisplay}`);
   return lines.join('\n');
 }

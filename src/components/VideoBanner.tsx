@@ -1,20 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { Truck, Volume2, VolumeX, Phone, ArrowDown } from 'lucide-react';
+import { ArrowDown, MessageCircle, Phone, Truck, Volume2, VolumeX } from 'lucide-react';
 import {
   BRAND_NAME,
+  CHEF_HEAD_RED_URL,
   MAIN_LOGO_URL,
   MAX_VIDEO_DURATION_SEC,
-  WHATSAPP_DISPLAY,
-  WHATSAPP_E164,
+  normalizePhoneToE164,
 } from '../constants';
 import type { BannerVideoItem } from '../types';
 
 interface VideoBannerProps {
   videos: BannerVideoItem[];
+  whatsappDisplay: string;
   onScrollToMenu: () => void;
 }
 
-export function VideoBanner({ videos, onScrollToMenu }: VideoBannerProps) {
+export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBannerProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(true);
   const [progress, setProgress] = useState(0);
@@ -23,6 +24,7 @@ export function VideoBanner({ videos, onScrollToMenu }: VideoBannerProps) {
 
   const safeIndex = videos.length > 0 ? currentIndex % videos.length : 0;
   const activeVideo = videos[safeIndex];
+  const whatsappE164 = normalizePhoneToE164(whatsappDisplay);
 
   useEffect(() => {
     setProgress(0);
@@ -103,83 +105,171 @@ export function VideoBanner({ videos, onScrollToMenu }: VideoBannerProps) {
   return (
     <section aria-label="Restoran təqdimat və video bölməsi" className="w-full">
       {videos.length > 0 && activeVideo ? (
-        <div className="relative w-full overflow-hidden bg-[#1A1413]">
-          {/* Uncloseable full-width sequential video stage */}
-          <div className="relative mx-auto aspect-[16/9] max-h-[500px] w-full overflow-hidden sm:aspect-[21/9]">
-            <video
-              key={activeVideo.id}
-              ref={videoRef}
-              src={activeVideo.url}
-              autoPlay
-              playsInline
-              muted={isMuted}
-              onEnded={handleVideoEnded}
-              onTimeUpdate={handleTimeUpdate}
-              className="h-full w-full animate-video-enter object-cover"
-            />
+        <div
+          className="relative w-full overflow-hidden border-b border-[#ECE4E2]"
+          style={{
+            background:
+              'linear-gradient(125deg, #9E140B 0%, #C81D11 32%, #FFFFFF 32%, #FFFFFF 68%, #C81D11 68%, #9E140B 100%)',
+          }}
+        >
+          {/* Subtle decorative red-and-white geometric diagonal bands */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 opacity-[0.08]"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(-45deg, #FFFFFF 0px, #FFFFFF 12px, transparent 12px, transparent 28px)',
+            }}
+          />
 
-            {/* Subtle dark scrim strictly for legibility of bottom controls */}
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25" />
-
-            {/* Top-left subtle logo stamp & video index */}
-            <div className="absolute top-3 left-4 right-4 flex items-center justify-between gap-4 sm:top-4 sm:left-6 sm:right-6">
-              <div className="flex items-center gap-3">
+          <div className="relative mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
+            <div className="grid items-center gap-6 lg:grid-cols-[1fr_auto_1fr] lg:gap-8">
+              {/* LEFT SIDE DESIGN (visible on desktop; styled red/white branding panel) */}
+              <div className="hidden flex-col items-start justify-center gap-5 rounded-2xl border border-white/25 bg-[#C81D11]/95 p-6 text-white shadow-lg lg:flex">
                 <img
                   src={MAIN_LOGO_URL}
                   alt={BRAND_NAME}
                   referrerPolicy="no-referrer"
-                  className="h-9 w-auto rounded-md border border-white/25 object-contain shadow-md sm:h-11"
+                  className="h-14 w-auto rounded-lg border border-white/25 object-contain shadow-sm"
                 />
-                <span className="font-mono text-xs font-semibold text-white/95 tabular-nums drop-shadow">
-                  {safeIndex + 1} / {videos.length}
-                </span>
+                <div className="space-y-2">
+                  <h1 className="font-display text-2xl font-extrabold leading-tight text-white [text-wrap:balance]">
+                    Təzə yoğrulmuş əsl çiğköftə
+                  </h1>
+                  <p className="text-sm leading-relaxed text-white/90">
+                    Bütün sifarişlər təzə hazırlanır və qapınıza pulsuz çatdırılır.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onScrollToMenu}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-sm font-bold text-[#C81D11] shadow-sm transition-transform duration-150 hover:bg-[#FAF8F7] active:scale-[0.98] whitespace-nowrap shrink-0"
+                >
+                  <span>Menyuya bax</span>
+                  <ArrowDown className="h-4 w-4" />
+                </button>
               </div>
 
-              {/* Public mute/unmute button (no close button allowed!) */}
-              <button
-                type="button"
-                onClick={toggleSound}
-                aria-label={isMuted ? 'Videonun səsini aç' : 'Videonun səsini bağla'}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-black/60 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-sm transition-all duration-150 hover:bg-[#C81D11] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
-              >
-                {isMuted ? (
-                  <>
-                    <VolumeX className="h-4 w-4" />
-                    <span>Səsi aç</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 className="h-4 w-4" />
-                    <span>Səs açıq</span>
-                  </>
-                )}
-              </button>
+              {/* CENTER: Original uncropped video frame (ideal for Shorts / vertical, square, or horizontal videos!) */}
+              <div className="relative mx-auto flex flex-col items-center">
+                <div className="relative overflow-hidden rounded-2xl border-4 border-white bg-[#FAF8F7] shadow-2xl ring-2 ring-[#C81D11]/20">
+                  <video
+                    key={activeVideo.id}
+                    ref={videoRef}
+                    src={activeVideo.url}
+                    autoPlay
+                    playsInline
+                    muted={isMuted}
+                    onEnded={handleVideoEnded}
+                    onTimeUpdate={handleTimeUpdate}
+                    className="block max-h-[500px] w-auto max-w-[min(92vw,720px)] animate-video-enter object-contain sm:max-h-[540px]"
+                  />
+
+                  {/* Subtle top bar over video strictly for counter & sound control (no close button!) */}
+                  <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/55 to-transparent" />
+                  <div className="absolute left-3 right-3 top-3 flex items-center justify-between gap-2">
+                    <span className="rounded-md bg-black/55 px-2.5 py-1 font-mono text-xs font-semibold text-white backdrop-blur-xs tabular-nums">
+                      {safeIndex + 1} / {videos.length}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={toggleSound}
+                      aria-label={isMuted ? 'Videonun səsini aç' : 'Videonun səsini bağla'}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#C81D11] px-3 py-1.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-[#9E140B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
+                    >
+                      {isMuted ? (
+                        <>
+                          <VolumeX className="h-4 w-4" />
+                          <span>Səsi aç</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="h-4 w-4" />
+                          <span>Səs açıq</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Bottom sequential progress bar */}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/50 to-transparent" />
+                  <div className="absolute bottom-3 left-3 right-3 flex items-center gap-1.5">
+                    {videos.map((v, idx) => {
+                      const isPast = idx < safeIndex;
+                      const isActive = idx === safeIndex;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          aria-label={`${idx + 1}-ci videoya keç`}
+                          onClick={() => setCurrentIndex(idx)}
+                          className="group flex h-4 flex-1 items-center focus-visible:outline-none"
+                        >
+                          <span className="block h-1.5 w-full overflow-hidden rounded-full bg-white/40 transition-all group-hover:h-2">
+                            <span
+                              className="block h-full origin-left bg-[#D61F13] transition-transform duration-100 ease-linear"
+                              style={{
+                                transform: `scaleX(${isPast ? 1 : isActive ? progress : 0})`,
+                              }}
+                            />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* RIGHT SIDE DESIGN (visible on desktop; crisp white & red info panel) */}
+              <div className="hidden flex-col items-center justify-center gap-5 rounded-2xl border-2 border-[#C81D11]/15 bg-white/95 p-6 text-center shadow-lg lg:flex">
+                <img
+                  src={CHEF_HEAD_RED_URL}
+                  alt={BRAND_NAME}
+                  referrerPolicy="no-referrer"
+                  className="h-20 w-20 object-contain mix-blend-multiply"
+                />
+
+                <div className="space-y-1.5">
+                  <p className="font-display text-xl font-extrabold text-[#C81D11]">
+                    Pulsuz çatdırılma
+                  </p>
+                  <p className="text-xs font-medium leading-relaxed text-[#6B5F5D]">
+                    Sifarişin məbləğindən asılı olmayaraq çatdırılma 0.00 ₼-dir.
+                  </p>
+                </div>
+
+                <a
+                  href={`https://wa.me/${whatsappE164}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#C81D11] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#9E140B] whitespace-nowrap"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  <span className="font-mono tabular-nums">{whatsappDisplay}</span>
+                </a>
+              </div>
             </div>
 
-            {/* Bottom sequential progress indicators */}
-            <div className="absolute bottom-3 left-4 right-4 flex items-center gap-1.5 sm:bottom-4 sm:left-6 sm:right-6">
-              {videos.map((v, idx) => {
-                const isPast = idx < safeIndex;
-                const isActive = idx === safeIndex;
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    aria-label={`${idx + 1}-ci videoya keç`}
-                    onClick={() => setCurrentIndex(idx)}
-                    className="group flex h-4 flex-1 items-center focus-visible:outline-none"
-                  >
-                    <span className="block h-1 w-full overflow-hidden rounded-full bg-white/35 transition-all group-hover:h-1.5">
-                      <span
-                        className="block h-full origin-left bg-[#D61F13] transition-transform duration-100 ease-linear"
-                        style={{
-                          transform: `scaleX(${isPast ? 1 : isActive ? progress : 0})`,
-                        }}
-                      />
-                    </span>
-                  </button>
-                );
-              })}
+            {/* Compact mobile/tablet action row under video */}
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3 lg:hidden">
+              <button
+                type="button"
+                onClick={onScrollToMenu}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-xs font-bold text-[#C81D11] shadow-md whitespace-nowrap"
+              >
+                <span>Menyuya bax</span>
+                <ArrowDown className="h-4 w-4" />
+              </button>
+              <a
+                href={`https://wa.me/${whatsappE164}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#C81D11] px-5 py-2.5 text-xs font-bold text-white shadow-md whitespace-nowrap"
+              >
+                <Phone className="h-4 w-4" />
+                <span className="font-mono tabular-nums">{whatsappDisplay}</span>
+              </a>
             </div>
           </div>
         </div>
@@ -212,13 +302,13 @@ export function VideoBanner({ videos, onScrollToMenu }: VideoBannerProps) {
                 </button>
 
                 <a
-                  href={`https://wa.me/${WHATSAPP_E164}`}
+                  href={`https://wa.me/${whatsappE164}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-white/40 bg-white/10 px-5 py-3 text-sm font-semibold text-white transition-colors duration-150 hover:bg-white/20 whitespace-nowrap shrink-0"
                 >
                   <Phone className="h-4 w-4" />
-                  <span className="tabular-nums">{WHATSAPP_DISPLAY}</span>
+                  <span className="tabular-nums">{whatsappDisplay}</span>
                 </a>
               </div>
             </div>
@@ -247,12 +337,12 @@ export function VideoBanner({ videos, onScrollToMenu }: VideoBannerProps) {
           <div className="flex items-center gap-2 text-xs font-semibold text-[#6B5F5D] sm:text-sm">
             <span>WhatsApp sifariş:</span>
             <a
-              href={`https://wa.me/${WHATSAPP_E164}`}
+              href={`https://wa.me/${whatsappE164}`}
               target="_blank"
               rel="noopener noreferrer"
               className="font-mono font-bold text-[#1A1413] underline decoration-[#C81D11]/50 underline-offset-4 transition-colors hover:text-[#C81D11] tabular-nums"
             >
-              {WHATSAPP_DISPLAY}
+              {whatsappDisplay}
             </a>
           </div>
         </div>

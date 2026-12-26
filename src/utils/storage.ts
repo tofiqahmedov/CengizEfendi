@@ -1,200 +1,373 @@
-import { DEFAULT_ADMIN_PASSWORD, SAMPLE_PRODUCTS } from '../constants';
-import type { AdminConfig, MenuProduct, PromoCode, StoredBannerVideo } from '../types';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { DEFAULT_ADMIN_PASSWORD, SAMPLE_PRODUCTS, WHATSAPP_DISPLAY } from '../constants';
+import type { AdminConfig, BannerVideoItem, MenuProduct, PromoCode } from '../types';
+import {
+  hashPassword,
+  supabase,
+  tryRemoveFromSupabaseStorage,
+  uploadToSupabaseStorage,
+} from './supabase';
 
-const DB_NAME = 'cigkofteci_cengiz_efendi_db';
-const DB_VERSION = 1;
-
-const STORE_CONFIG = 'config';
-const STORE_PRODUCTS = 'products';
-const STORE_PROMOS = 'promos';
-const STORE_VIDEOS = 'videos';
-
-const CONFIG_KEY = 'admin_config';
+export const REALTIME_SYNC_CHANNEL = 'cigkofteci-live-sync';
+export const REALTIME_SYNC_EVENT = 'state-changed';
 
 export interface PersistedAdminState {
   config: AdminConfig;
   products: MenuProduct[];
   promoCodes: PromoCode[];
-  videos: StoredBannerVideo[];
+  videos: BannerVideoItem[];
+  syncError: string | null;
 }
 
 const DEFAULT_CONFIG: AdminConfig = {
-  password: DEFAULT_ADMIN_PASSWORD,
+  passwordHash: 'REPLACE_WITH_BCRYPT_HASH',
   profileAvatar: null,
   panelSoundEnabled: true,
+  whatsappDisplay: WHATSAPP_DISPLAY,
 };
 
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_CONFIG)) {
-        db.createObjectStore(STORE_CONFIG);
-      }
-      if (!db.objectStoreNames.contains(STORE_PRODUCTS)) {
-        db.createObjectStore(STORE_PRODUCTS, { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains(STORE_PROMOS)) {
-        db.createObjectStore(STORE_PROMOS, { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains(STORE_VIDEOS)) {
-        db.createObjectStore(STORE_VIDEOS, { keyPath: 'id' });
-      }
-    };
-
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
+interface DbAdminConfigRow {
+  id: number;
+  password_hash: string;
+  profile_avatar_url: string | null;
+  panel_sound_enabled: boolean;
+  whatsapp_display: string;
+  updated_at?: string;
 }
 
-function txPromise<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
+interface DbProductRow {
+  id: string;
+  name: string;
+  price: number | string;
+  ingredients: string;
+  discount_percent: number;
+  created_at: string;
+}
+
+interface DbProductImageRow {
+  id: number;
+  product_id: string;
+  image_url: string;
+  sort_order: number;
+}
+
+interface DbPromoRow {
+  id: string;
+  code: string;
+  type: 'percent' | 'fixed';
+  value: number | string;
+  min_order: number | string | null;
+  max_order: number | string | null;
+  created_at: string;
+}
+
+interface DbVideoRow {
+  id: string;
+  name: string;
+  duration_sec: number | string;
+  mime_type: string;
+  video_url: string;
+  created_at: string;
 }
 
 export async function loadAdminState(): Promise<PersistedAdminState> {
   try {
-    const db = await openDatabase();
+    const [configRes, productsRes, imagesRes, promosRes, videosRes] = await Promise.all([
+      supabase.from('admin_config').select('*').eq('id', 1).maybeSingle(),
+      supabase.from('products').select('*').order('created_at', { ascending: true }),
+      supabase.from('product_images').select('*').order('sort_order', { ascending: true }),
+      supabase.from('promo_codes').select('*').order('created_at', { ascending: false }),
+      supabase.from('banner_videos').select('*').order('created_at', { ascending: true }),
+    ]);
 
-    const tx = db.transaction([STORE_CONFIG, STORE_PRODUCTS, STORE_PROMOS, STORE_VIDEOS], 'readonly');
-    const savedConfig = await txPromise<AdminConfig | undefined>(
-      tx.objectStore(STORE_CONFIG).get(CONFIG_KEY)
-    );
-    const savedProducts = await txPromise<MenuProduct[]>(tx.objectStore(STORE_PRODUCTS).getAll());
-    const savedPromos = await txPromise<PromoCode[]>(tx.objectStore(STORE_PROMOS).getAll());
-    const savedVideos = await txPromise<StoredBannerVideo[]>(tx.objectStore(STORE_VIDEOS).getAll());
+    const firstError =
+      configRes.error || productsRes.error || imagesRes.error || promosRes.error || videosRes.error;
 
-    // Seed sample products ONLY on very first run when config has never been initialized
-    if (!savedConfig) {
-      await saveAdminConfig(DEFAULT_CONFIG);
-      await saveAllProducts(SAMPLE_PRODUCTS);
-      db.close();
+    if (firstError) {
+      console.error('Supabase load error:', firstError);
       return {
         config: DEFAULT_CONFIG,
         products: SAMPLE_PRODUCTS,
         promoCodes: [],
         videos: [],
+        syncError: firstError.message,
       };
     }
 
-    db.close();
-    return {
-      config: {
-        password: savedConfig.password || DEFAULT_ADMIN_PASSWORD,
-        profileAvatar: savedConfig.profileAvatar ?? null,
+    const savedConfig = configRes.data as DbAdminConfigRow | null;
+    let config: AdminConfig = DEFAULT_CONFIG;
+
+    if (savedConfig) {
+      config = {
+        passwordHash: savedConfig.password_hash || 'REPLACE_WITH_BCRYPT_HASH',
+        profileAvatar: savedConfig.profile_avatar_url ?? null,
         panelSoundEnabled:
-          typeof savedConfig.panelSoundEnabled === 'boolean'
-            ? savedConfig.panelSoundEnabled
+          typeof savedConfig.panel_sound_enabled === 'boolean'
+            ? savedConfig.panel_sound_enabled
             : true,
-      },
-      products: [...savedProducts].sort((a, b) => a.createdAt - b.createdAt),
-      promoCodes: [...savedPromos].sort((a, b) => b.createdAt - a.createdAt),
-      videos: [...savedVideos].sort((a, b) => a.createdAt - b.createdAt),
+        whatsappDisplay: savedConfig.whatsapp_display?.trim() || WHATSAPP_DISPLAY,
+      };
+    } else {
+      // Seed default admin config row if table is empty
+      const initialHash = await hashPassword(DEFAULT_ADMIN_PASSWORD);
+      config = {
+        ...DEFAULT_CONFIG,
+        passwordHash: initialHash,
+      };
+      await saveAdminConfig(config).catch(() => {});
+    }
+
+    const imageRows = (imagesRes.data || []) as DbProductImageRow[];
+    const imagesByProduct = new Map<string, string[]>();
+    for (const row of imageRows) {
+      const list = imagesByProduct.get(row.product_id) || [];
+      list.push(row.image_url);
+      imagesByProduct.set(row.product_id, list);
+    }
+
+    const productRows = (productsRes.data || []) as DbProductRow[];
+    const products: MenuProduct[] = productRows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      price: Number(row.price),
+      ingredients: row.ingredients || '',
+      discountPercent: Number(row.discount_percent || 0),
+      images: (imagesByProduct.get(row.id) || []).slice(0, 5),
+      createdAt: new Date(row.created_at).getTime(),
+    }));
+
+    const promoRows = (promosRes.data || []) as DbPromoRow[];
+    const promoCodes: PromoCode[] = promoRows.map((row) => ({
+      id: row.id,
+      code: row.code,
+      type: row.type,
+      value: Number(row.value),
+      minOrder: row.min_order !== null && row.min_order !== undefined ? Number(row.min_order) : null,
+      maxOrder: row.max_order !== null && row.max_order !== undefined ? Number(row.max_order) : null,
+      createdAt: new Date(row.created_at).getTime(),
+    }));
+
+    const videoRows = (videosRes.data || []) as DbVideoRow[];
+    const videos: BannerVideoItem[] = videoRows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      duration: Number(row.duration_sec),
+      mimeType: row.mime_type,
+      url: row.video_url,
+      createdAt: new Date(row.created_at).getTime(),
+    }));
+
+    return {
+      config,
+      products,
+      promoCodes,
+      videos,
+      syncError: null,
     };
-  } catch {
+  } catch (err) {
+    console.error('Supabase load exception:', err);
     return {
       config: DEFAULT_CONFIG,
       products: SAMPLE_PRODUCTS,
       promoCodes: [],
       videos: [],
+      syncError: err instanceof Error ? err.message : 'Supabase bağlantısında xəta baş verdi.',
     };
   }
 }
 
 export async function saveAdminConfig(config: AdminConfig): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE_CONFIG, 'readwrite');
-  tx.objectStore(STORE_CONFIG).put(config, CONFIG_KEY);
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  const { error } = await supabase.from('admin_config').upsert(
+    {
+      id: 1,
+      password_hash: config.passwordHash,
+      profile_avatar_url: config.profileAvatar,
+      panel_sound_enabled: config.panelSoundEnabled,
+      whatsapp_display: config.whatsappDisplay,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error) {
+    throw new Error(`Tənzimləmələri yadda saxlamaq olmadı: ${error.message}`);
+  }
+  await broadcastSync('admin_config');
 }
 
-export async function saveAllProducts(products: MenuProduct[]): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
-  const store = tx.objectStore(STORE_PRODUCTS);
-  store.clear();
-  for (const product of products) {
-    store.put(product);
+let activeSyncChannel: RealtimeChannel | null = null;
+
+export function setActiveSyncChannel(channel: RealtimeChannel | null): void {
+  activeSyncChannel = channel;
+}
+
+export async function broadcastSync(table: string): Promise<void> {
+  const payload = {
+    type: 'broadcast' as const,
+    event: REALTIME_SYNC_EVENT,
+    payload: { table, ts: Date.now() },
+  };
+  try {
+    if (activeSyncChannel) {
+      await activeSyncChannel.send(payload);
+      return;
+    }
+    const channel = supabase.channel(REALTIME_SYNC_CHANNEL);
+    await new Promise<void>((resolve) => {
+      const timeout = window.setTimeout(resolve, 600);
+      channel.subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          channel.send(payload).finally(() => {
+            window.clearTimeout(timeout);
+            supabase.removeChannel(channel);
+            resolve();
+          });
+        }
+      });
+    });
+  } catch {
+    // Non-blocking best-effort broadcast; postgres_changes & focus sync still run
   }
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
 }
 
 export async function putProduct(product: MenuProduct): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
-  tx.objectStore(STORE_PRODUCTS).put(product);
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  const { error: prodError } = await supabase.from('products').upsert(
+    {
+      id: product.id,
+      name: product.name,
+      price: product.price,
+      ingredients: product.ingredients,
+      discount_percent: product.discountPercent,
+      created_at: new Date(product.createdAt).toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (prodError) {
+    throw new Error(`Məhsulu yadda saxlamaq olmadı: ${prodError.message}`);
+  }
+
+  // Replace images for this product in exact sort order (0..4)
+  const { error: delImgError } = await supabase
+    .from('product_images')
+    .delete()
+    .eq('product_id', product.id);
+
+  if (delImgError) {
+    throw new Error(`Köhnə şəkilləri yeniləmək olmadı: ${delImgError.message}`);
+  }
+
+  const trimmedImages = product.images.slice(0, 5);
+  if (trimmedImages.length > 0) {
+    const rows = trimmedImages.map((url, idx) => ({
+      product_id: product.id,
+      image_url: url,
+      sort_order: idx,
+    }));
+    const { error: insertImgError } = await supabase.from('product_images').insert(rows);
+    if (insertImgError) {
+      throw new Error(`Şəkilləri yadda saxlamaq olmadı: ${insertImgError.message}`);
+    }
+  }
+  await broadcastSync('products');
 }
 
 export async function deleteProductById(id: string): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
-  tx.objectStore(STORE_PRODUCTS).delete(id);
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  const { error } = await supabase.from('products').delete().eq('id', id);
+  if (error) {
+    throw new Error(`Məhsulu silmək olmadı: ${error.message}`);
+  }
+  await broadcastSync('products');
 }
 
 export async function putPromoCode(promo: PromoCode): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE_PROMOS, 'readwrite');
-  tx.objectStore(STORE_PROMOS).put(promo);
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  const { error } = await supabase.from('promo_codes').upsert(
+    {
+      id: promo.id,
+      code: promo.code,
+      type: promo.type,
+      value: promo.value,
+      min_order: promo.minOrder,
+      max_order: promo.maxOrder,
+      created_at: new Date(promo.createdAt).toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error) {
+    throw new Error(`Promo kodu yadda saxlamaq olmadı: ${error.message}`);
+  }
+  await broadcastSync('promo_codes');
 }
 
 export async function deletePromoCodeById(id: string): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE_PROMOS, 'readwrite');
-  tx.objectStore(STORE_PROMOS).delete(id);
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  const { error } = await supabase.from('promo_codes').delete().eq('id', id);
+  if (error) {
+    throw new Error(`Promo kodu silmək olmadı: ${error.message}`);
+  }
+  await broadcastSync('promo_codes');
 }
 
-export async function putBannerVideo(video: StoredBannerVideo): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE_VIDEOS, 'readwrite');
-  tx.objectStore(STORE_VIDEOS).put(video);
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+export async function uploadBannerVideoToSupabase(
+  file: File,
+  duration: number
+): Promise<BannerVideoItem> {
+  let publicUrl = '';
+  try {
+    publicUrl = await uploadToSupabaseStorage(file, 'videos');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    throw new Error(
+      `Videonu Supabase Storage-a yükləmək olmadı. Supabase-də "media" adlı public bucket yaradın (${msg}).`
+    );
+  }
+
+  const video: BannerVideoItem = {
+    id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: file.name,
+    duration,
+    mimeType: file.type || 'video/mp4',
+    url: publicUrl,
+    createdAt: Date.now(),
+  };
+
+  const { error } = await supabase.from('banner_videos').insert({
+    id: video.id,
+    name: video.name,
+    duration_sec: video.duration,
+    mime_type: video.mimeType,
+    video_url: video.url,
+    created_at: new Date(video.createdAt).toISOString(),
   });
-  db.close();
+
+  if (error) {
+    await tryRemoveFromSupabaseStorage(publicUrl).catch(() => {});
+    throw new Error(`Video məlumatını bazaya yazmaq olmadı: ${error.message}`);
+  }
+
+  await broadcastSync('banner_videos');
+  return video;
 }
 
-export async function deleteBannerVideoById(id: string): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE_VIDEOS, 'readwrite');
-  tx.objectStore(STORE_VIDEOS).delete(id);
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+export async function deleteBannerVideoFromSupabase(video: BannerVideoItem): Promise<void> {
+  const { error } = await supabase.from('banner_videos').delete().eq('id', video.id);
+  if (error) {
+    throw new Error(`Videonu silmək olmadı: ${error.message}`);
+  }
+  await tryRemoveFromSupabaseStorage(video.url).catch(() => {});
+  await broadcastSync('banner_videos');
+}
+
+export async function uploadImageWithFallback(
+  file: File,
+  folder: 'products' | 'avatars'
+): Promise<string> {
+  try {
+    return await uploadToSupabaseStorage(file, folder);
+  } catch {
+    // Graceful fallback to data URL if Storage bucket 'media' isn't set up yet
+    return fileToDataUrl(file);
+  }
 }
 
 export function fileToDataUrl(file: File): Promise<string> {

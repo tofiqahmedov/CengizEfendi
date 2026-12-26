@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Camera,
   Check,
@@ -9,6 +9,7 @@ import {
   Package,
   Pencil,
   Percent,
+  Phone,
   Plus,
   Save,
   Tag,
@@ -29,7 +30,8 @@ import {
   getDiscountedPrice,
 } from '../constants';
 import { playPanelSound } from '../utils/sounds';
-import { fileToDataUrl, readVideoDuration } from '../utils/storage';
+import { readVideoDuration, uploadImageWithFallback } from '../utils/storage';
+import { hashPassword, verifyPasswordAgainstStored } from '../utils/supabase';
 import type {
   AdminConfig,
   AdminTab,
@@ -109,12 +111,18 @@ export function AdminProfilePanel({
   const [promoMax, setPromoMax] = useState('');
   const [promoError, setPromoError] = useState('');
 
-  // Profile / password state
+  // Profile / password / phone state
+  const [phoneInput, setPhoneInput] = useState(config.whatsappDisplay);
+  const [phoneError, setPhoneError] = useState('');
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [pwError, setPwError] = useState('');
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPhoneInput(config.whatsappDisplay);
+  }, [config.whatsappDisplay]);
 
   const showToast = (text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ text, type });
@@ -157,7 +165,9 @@ export function AdminProfilePanel({
 
     const chosen = files.slice(0, remaining);
     try {
-      const urls = await Promise.all(chosen.map(fileToDataUrl));
+      const urls = await Promise.all(
+        chosen.map((file) => uploadImageWithFallback(file, 'products'))
+      );
       setProductForm((prev) => ({
         ...prev,
         images: [...prev.images, ...urls].slice(0, MAX_PRODUCT_IMAGES),
@@ -238,9 +248,12 @@ export function AdminProfilePanel({
       sound('success');
       showToast(existing ? 'Məhsul yeniləndi.' : 'Yeni məhsul menyuya əlavə edildi.');
       setProductForm(EMPTY_PRODUCT_FORM);
-    } catch {
+    } catch (err) {
       sound('error');
-      showToast('Məhsulu yadda saxlamaq mümkün olmadı.', 'err');
+      showToast(
+        err instanceof Error ? err.message : 'Məhsulu yadda saxlamaq mümkün olmadı.',
+        'err'
+      );
     } finally {
       setProductSaving(false);
     }
@@ -249,17 +262,27 @@ export function AdminProfilePanel({
   const handleApplyQuickDiscount = async (product: MenuProduct) => {
     const raw = quickDiscountDraft[product.id];
     const parsed = Math.min(100, Math.max(0, Number((raw ?? String(product.discountPercent)).replace(',', '.')) || 0));
-    await onSaveProduct({ ...product, discountPercent: Math.round(parsed) });
-    sound('success');
-    showToast(`${product.name} üçün endirim ${Math.round(parsed)}% olaraq yeniləndi.`);
+    try {
+      await onSaveProduct({ ...product, discountPercent: Math.round(parsed) });
+      sound('success');
+      showToast(`${product.name} üçün endirim ${Math.round(parsed)}% olaraq yeniləndi.`);
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Endirimi yeniləmək olmadı.', 'err');
+    }
   };
 
   const handleConfirmDeleteProduct = async (id: string) => {
-    await onDeleteProduct(id);
-    sound('delete');
-    setConfirmDeleteProductId(null);
-    if (productForm.id === id) setProductForm(EMPTY_PRODUCT_FORM);
-    showToast('Məhsul menyudan silindi.');
+    try {
+      await onDeleteProduct(id);
+      sound('delete');
+      setConfirmDeleteProductId(null);
+      if (productForm.id === id) setProductForm(EMPTY_PRODUCT_FORM);
+      showToast('Məhsul menyudan silindi.');
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Məhsulu silmək olmadı.', 'err');
+    }
   };
 
   /* ---------------- VIDEO HANDLERS ---------------- */
@@ -306,9 +329,14 @@ export function AdminProfilePanel({
   };
 
   const handleRemoveVideo = async (id: string) => {
-    await onDeleteVideo(id);
-    sound('delete');
-    showToast('Video silindi.');
+    try {
+      await onDeleteVideo(id);
+      sound('delete');
+      showToast('Video silindi.');
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Videonu silmək olmadı.', 'err');
+    }
   };
 
   /* ---------------- PROMO HANDLERS ---------------- */
@@ -370,19 +398,29 @@ export function AdminProfilePanel({
       createdAt: Date.now(),
     };
 
-    await onSavePromo(promo);
-    sound('success');
-    setPromoCodeInput('');
-    setPromoValue('');
-    setPromoMin('');
-    setPromoMax('');
-    showToast(`"${exactCode}" promo kodu əlavə edildi.`);
+    try {
+      await onSavePromo(promo);
+      sound('success');
+      setPromoCodeInput('');
+      setPromoValue('');
+      setPromoMin('');
+      setPromoMax('');
+      showToast(`"${exactCode}" promo kodu əlavə edildi.`);
+    } catch (err) {
+      sound('error');
+      setPromoError(err instanceof Error ? err.message : 'Promo kodu yadda saxlamaq olmadı.');
+    }
   };
 
   const handleRemovePromo = async (id: string) => {
-    await onDeletePromo(id);
-    sound('delete');
-    showToast('Promo kod silindi.');
+    try {
+      await onDeletePromo(id);
+      sound('delete');
+      showToast('Promo kod silindi.');
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Promo kodu silmək olmadı.', 'err');
+    }
   };
 
   /* ---------------- PROFILE / PASSWORD HANDLERS ---------------- */
@@ -392,27 +430,53 @@ export function AdminProfilePanel({
     e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await fileToDataUrl(file);
-      await onUpdateConfig({ ...config, profileAvatar: dataUrl });
+      const url = await uploadImageWithFallback(file, 'avatars');
+      await onUpdateConfig({ ...config, profileAvatar: url });
       sound('success');
       showToast('Profil şəkli yeniləndi.');
-    } catch {
+    } catch (err) {
       sound('error');
-      showToast('Profil şəkli yüklənmədi.', 'err');
+      showToast(err instanceof Error ? err.message : 'Profil şəkli yüklənmədi.', 'err');
     }
   };
 
   const handleRemoveAvatar = async () => {
-    await onUpdateConfig({ ...config, profileAvatar: null });
-    sound('delete');
-    showToast('Profil şəkli silindi.');
+    try {
+      await onUpdateConfig({ ...config, profileAvatar: null });
+      sound('delete');
+      showToast('Profil şəkli silindi.');
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Profil şəkli silinmədi.', 'err');
+    }
+  };
+
+  const handlePhoneSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setPhoneError('');
+    const cleaned = phoneInput.trim();
+    const digits = cleaned.replace(/\D/g, '');
+    if (digits.length < 9) {
+      sound('error');
+      setPhoneError('Düzgün telefon nömrəsi daxil edin (məs: 060-272-00-22).');
+      return;
+    }
+    try {
+      await onUpdateConfig({ ...config, whatsappDisplay: cleaned });
+      sound('success');
+      showToast('WhatsApp sifariş nömrəsi yeniləndi.');
+    } catch (err) {
+      sound('error');
+      setPhoneError(err instanceof Error ? err.message : 'Nömrəni yadda saxlamaq olmadı.');
+    }
   };
 
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setPwError('');
 
-    if (currentPw !== config.password) {
+    const isMatch = await verifyPasswordAgainstStored(currentPw, config.passwordHash);
+    if (!isMatch) {
       sound('error');
       setPwError('Cari şifrə yanlışdır.');
       return;
@@ -428,12 +492,18 @@ export function AdminProfilePanel({
       return;
     }
 
-    await onUpdateConfig({ ...config, password: newPw });
-    sound('success');
-    setCurrentPw('');
-    setNewPw('');
-    setConfirmPw('');
-    showToast('Şifrə uğurla dəyişdirildi.');
+    try {
+      const nextHash = await hashPassword(newPw);
+      await onUpdateConfig({ ...config, passwordHash: nextHash });
+      sound('success');
+      setCurrentPw('');
+      setNewPw('');
+      setConfirmPw('');
+      showToast('Şifrə uğurla dəyişdirildi.');
+    } catch (err) {
+      sound('error');
+      setPwError(err instanceof Error ? err.message : 'Şifrəni yeniləmək olmadı.');
+    }
   };
 
   const tabs: { id: AdminTab; label: string; icon: typeof Package; count?: number }[] = [
@@ -916,13 +986,19 @@ export function AdminProfilePanel({
                     key={v.id}
                     className="overflow-hidden rounded-2xl border border-[#ECE4E2] bg-white"
                   >
-                    <div className="relative aspect-[16/9] bg-[#1A1413]">
+                    <div
+                      className="relative flex aspect-[16/9] items-center justify-center p-2"
+                      style={{
+                        background:
+                          'linear-gradient(125deg, #9E140B 0%, #C81D11 32%, #FFFFFF 32%, #FFFFFF 68%, #C81D11 68%, #9E140B 100%)',
+                      }}
+                    >
                       <video
                         src={v.url}
                         controls
                         playsInline
                         preload="metadata"
-                        className="h-full w-full object-cover"
+                        className="h-full max-w-full rounded-md bg-black/5 object-contain shadow-md"
                       />
                     </div>
                     <div className="flex items-center justify-between gap-2 p-3.5">
@@ -1207,76 +1283,128 @@ export function AdminProfilePanel({
               </div>
             </div>
 
-            {/* Password Card */}
-            <form
-              onSubmit={handlePasswordSubmit}
-              className="space-y-4 rounded-2xl border border-[#ECE4E2] bg-white p-6"
-            >
-              <div className="space-y-1">
-                <h2 className="font-display text-lg font-bold text-[#1A1413]">Şifrəni dəyiş</h2>
-                <p className="text-sm text-[#6B5F5D]">
-                  Profil panelinə giriş şifrəsini buradan yeniləyə bilərsiniz.
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[#6B5F5D]">Cari şifrə</label>
-                <input
-                  type="password"
-                  value={currentPw}
-                  onChange={(e) => {
-                    setCurrentPw(e.target.value);
-                    if (pwError) setPwError('');
-                  }}
-                  placeholder="Cari şifrənizi yazın"
-                  className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#C81D11] focus:bg-white"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[#6B5F5D]">Yeni şifrə</label>
-                <input
-                  type="password"
-                  value={newPw}
-                  onChange={(e) => {
-                    setNewPw(e.target.value);
-                    if (pwError) setPwError('');
-                  }}
-                  placeholder="Yeni şifrə"
-                  className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#C81D11] focus:bg-white"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[#6B5F5D]">
-                  Yeni şifrə (təkrar)
-                </label>
-                <input
-                  type="password"
-                  value={confirmPw}
-                  onChange={(e) => {
-                    setConfirmPw(e.target.value);
-                    if (pwError) setPwError('');
-                  }}
-                  placeholder="Yeni şifrəni təkrar yazın"
-                  className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#C81D11] focus:bg-white"
-                />
-              </div>
-
-              {pwError && (
-                <p className="text-xs font-semibold text-[#C81D11]" role="alert">
-                  {pwError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#1A1413] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#C81D11]"
+            {/* Password & Phone Column */}
+            <div className="space-y-6">
+              {/* WhatsApp Phone Number Card */}
+              <form
+                onSubmit={handlePhoneSubmit}
+                className="space-y-4 rounded-2xl border border-[#ECE4E2] bg-white p-6"
               >
-                <Save className="h-4 w-4" />
-                <span>Şifrəni yenilə</span>
-              </button>
-            </form>
+                <div className="space-y-1">
+                  <h2 className="font-display text-lg font-bold text-[#1A1413]">
+                    WhatsApp sifariş nömrəsi
+                  </h2>
+                  <p className="text-sm text-[#6B5F5D]">
+                    Sifarişlərin və çek mesajlarının göndəriləcəyi telefon nömrəsini buradan
+                    dəyişin.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">
+                    Telefon nömrəsi
+                  </label>
+                  <div className="relative">
+                    <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B5F5D]" />
+                    <input
+                      type="tel"
+                      value={phoneInput}
+                      onChange={(e) => {
+                        setPhoneInput(e.target.value);
+                        if (phoneError) setPhoneError('');
+                      }}
+                      placeholder="060-272-00-22"
+                      className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] py-2.5 pl-10 pr-3.5 font-mono text-sm outline-none focus:border-[#C81D11] focus:bg-white tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                {phoneError && (
+                  <p className="text-xs font-semibold text-[#C81D11]" role="alert">
+                    {phoneError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#C81D11] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#9E140B]"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>Nömrəni yadda saxla</span>
+                </button>
+              </form>
+
+              {/* Password Card */}
+              <form
+                onSubmit={handlePasswordSubmit}
+                className="space-y-4 rounded-2xl border border-[#ECE4E2] bg-white p-6"
+              >
+                <div className="space-y-1">
+                  <h2 className="font-display text-lg font-bold text-[#1A1413]">Şifrəni dəyiş</h2>
+                  <p className="text-sm text-[#6B5F5D]">
+                    Profil panelinə giriş şifrəsini buradan yeniləyə bilərsiniz.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">Cari şifrə</label>
+                  <input
+                    type="password"
+                    value={currentPw}
+                    onChange={(e) => {
+                      setCurrentPw(e.target.value);
+                      if (pwError) setPwError('');
+                    }}
+                    placeholder="Cari şifrənizi yazın"
+                    className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#C81D11] focus:bg-white"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">Yeni şifrə</label>
+                  <input
+                    type="password"
+                    value={newPw}
+                    onChange={(e) => {
+                      setNewPw(e.target.value);
+                      if (pwError) setPwError('');
+                    }}
+                    placeholder="Yeni şifrə"
+                    className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#C81D11] focus:bg-white"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[#6B5F5D]">
+                    Yeni şifrə (təkrar)
+                  </label>
+                  <input
+                    type="password"
+                    value={confirmPw}
+                    onChange={(e) => {
+                      setConfirmPw(e.target.value);
+                      if (pwError) setPwError('');
+                    }}
+                    placeholder="Yeni şifrəni təkrar yazın"
+                    className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#C81D11] focus:bg-white"
+                  />
+                </div>
+
+                {pwError && (
+                  <p className="text-xs font-semibold text-[#C81D11]" role="alert">
+                    {pwError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#1A1413] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#C81D11]"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>Şifrəni yenilə</span>
+                </button>
+              </form>
+            </div>
           </div>
         )}
       </main>

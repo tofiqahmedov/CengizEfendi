@@ -34,6 +34,7 @@ export interface BannerVideoItem {
   name: string;
   duration: number;
   url: string;
+  mimeType?: string;
   createdAt: number;
 }
 
@@ -43,9 +44,10 @@ export interface CartItem {
 }
 
 export interface AdminConfig {
-  password: string;
+  passwordHash: string;
   profileAvatar: string | null;
   panelSoundEnabled: boolean;
+  whatsappDisplay: string;
 }
 
 export interface FlyingItem {

@@ -5,7 +5,7 @@ import { BRAND_NAME, CHEF_HEAD_RED_URL } from '../constants';
 interface PasswordModalProps {
   open: boolean;
   onClose: () => void;
-  onVerify: (inputPassword: string) => boolean;
+  onVerify: (inputPassword: string) => Promise<boolean> | boolean;
 }
 
 export function PasswordModal({ open, onClose, onVerify }: PasswordModalProps) {
@@ -14,25 +14,33 @@ export function PasswordModal({ open, onClose, onVerify }: PasswordModalProps) {
   const [error, setError] = useState('');
   const [shakeKey, setShakeKey] = useState(0);
 
+  const [submitting, setSubmitting] = useState(false);
+
   if (!open) return null;
 
   const handleClose = () => {
     setValue('');
     setError('');
     setShowPassword(false);
+    setSubmitting(false);
     onClose();
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const ok = onVerify(value);
-    if (ok) {
-      setValue('');
-      setError('');
-      setShowPassword(false);
-    } else {
-      setError('Şifrə yanlışdır. Yenidən cəhd edin.');
-      setShakeKey((k) => k + 1);
+    setSubmitting(true);
+    try {
+      const ok = await onVerify(value);
+      if (ok) {
+        setValue('');
+        setError('');
+        setShowPassword(false);
+      } else {
+        setError('Şifrə yanlışdır. Yenidən cəhd edin.');
+        setShakeKey((k) => k + 1);
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -118,9 +126,10 @@ export function PasswordModal({ open, onClose, onVerify }: PasswordModalProps) {
             </button>
             <button
               type="submit"
-              className="min-h-[44px] flex-1 rounded-lg bg-[#C81D11] px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#9E140B] active:scale-[0.98]"
+              disabled={submitting}
+              className="min-h-[44px] flex-1 rounded-lg bg-[#C81D11] px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#9E140B] active:scale-[0.98] disabled:opacity-60"
             >
-              Daxil ol
+              {submitting ? 'Yoxlanılır...' : 'Daxil ol'}
             </button>
           </div>
         </form>
