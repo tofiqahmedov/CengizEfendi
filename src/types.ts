@@ -1,3 +1,9 @@
+export interface ProductOption {
+  id: string;
+  name: string;
+  price: number; // extra price added on top of product price (0 = free)
+}
+
 export interface MenuProduct {
   id: string;
   name: string;
@@ -5,6 +11,15 @@ export interface MenuProduct {
   ingredients: string;
   discountPercent: number; // 0 to 100
   images: string[]; // 0 to 5 images (asset URL or data URL)
+  options?: ProductOption[];
+  createdAt: number;
+}
+
+export interface MenuGroup {
+  id: string;
+  name: string;
+  productIds: string[];
+  sortOrder: number;
   createdAt: number;
 }
 
@@ -58,8 +73,10 @@ export interface BannerVideoItem {
 }
 
 export interface CartItem {
+  key: string; // productId or productId::sortedOptionIds
   productId: string;
   quantity: number;
+  selectedOptions: ProductOption[];
 }
 
 export interface AdminConfig {
@@ -67,6 +84,7 @@ export interface AdminConfig {
   profileAvatar: string | null;
   panelSoundEnabled: boolean;
   whatsappDisplay: string;
+  splashDurations: number[]; // 0..4 random opening splash durations in seconds (empty = 2s default)
 }
 
 export interface FlyingItem {
@@ -86,4 +104,4 @@ export interface PromoEvaluation {
   message: string;
 }
 
-export type AdminTab = 'products' | 'videos' | 'promos' | 'profile';
+export type AdminTab = 'products' | 'groups' | 'videos' | 'promos' | 'profile';

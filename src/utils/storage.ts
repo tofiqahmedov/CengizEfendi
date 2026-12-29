@@ -1,11 +1,20 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { DEFAULT_ADMIN_PASSWORD, MAX_VIDEO_DURATION_SEC, SAMPLE_PRODUCTS, WHATSAPP_DISPLAY } from '../constants';
+import {
+  DEFAULT_ADMIN_PASSWORD,
+  MAX_VIDEO_DURATION_SEC,
+  SAMPLE_PRODUCTS,
+  WHATSAPP_DISPLAY,
+  cacheSplashDurations,
+  parseSplashDurations,
+} from '../constants';
 import type {
   AdminConfig,
   BannerHotspot,
   BannerMediaType,
   BannerVideoItem,
+  MenuGroup,
   MenuProduct,
+  ProductOption,
   PromoCode,
 } from '../types';
 import {
@@ -21,6 +30,7 @@ export const REALTIME_SYNC_EVENT = 'state-changed';
 export interface PersistedAdminState {
   config: AdminConfig;
   products: MenuProduct[];
+  menuGroups: MenuGroup[];
   promoCodes: PromoCode[];
   videos: BannerVideoItem[];
   syncError: string | null;
@@ -31,6 +41,7 @@ const DEFAULT_CONFIG: AdminConfig = {
   profileAvatar: null,
   panelSoundEnabled: true,
   whatsappDisplay: WHATSAPP_DISPLAY,
+  splashDurations: [],
 };
 
 interface DbAdminConfigRow {
@@ -39,6 +50,7 @@ interface DbAdminConfigRow {
   profile_avatar_url: string | null;
   panel_sound_enabled: boolean;
   whatsapp_display: string;
+  splash_durations?: unknown;
   updated_at?: string;
 }
 
@@ -48,6 +60,15 @@ interface DbProductRow {
   price: number | string;
   ingredients: string;
   discount_percent: number;
+  options?: unknown;
+  created_at: string;
+}
+
+interface DbMenuGroupRow {
+  id: string;
+  name: string;
+  product_ids?: unknown;
+  sort_order?: number;
   created_at: string;
 }
 
@@ -113,14 +134,62 @@ function parseHotspots(raw: unknown): BannerHotspot[] {
     .filter((h) => h.value.trim().length > 0);
 }
 
+function parseProductOptions(raw: unknown): ProductOption[] {
+  if (!raw) return [];
+  const parsed =
+    typeof raw === 'string'
+      ? (() => {
+          try {
+            return JSON.parse(raw);
+          } catch {
+            return [];
+          }
+        })()
+      : raw;
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => {
+      const name = typeof item.name === 'string' ? item.name.trim() : '';
+      const rawPrice = Number(item.price);
+      const price = Number.isFinite(rawPrice) && rawPrice >= 0 ? Number(rawPrice.toFixed(2)) : 0;
+      return {
+        id:
+          typeof item.id === 'string' && item.id.trim()
+            ? item.id.trim()
+            : `opt-${Math.random().toString(36).slice(2, 8)}`,
+        name,
+        price,
+      } satisfies ProductOption;
+    })
+    .filter((opt) => opt.name.length > 0);
+}
+
+function parseStringArray(raw: unknown): string[] {
+  if (!raw) return [];
+  const parsed =
+    typeof raw === 'string'
+      ? (() => {
+          try {
+            return JSON.parse(raw);
+          } catch {
+            return [];
+          }
+        })()
+      : raw;
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
 export async function loadAdminState(): Promise<PersistedAdminState> {
   try {
-    const [configRes, productsRes, imagesRes, promosRes, videosRes] = await Promise.all([
+    const [configRes, productsRes, imagesRes, promosRes, videosRes, groupsRes] = await Promise.all([
       supabase.from('admin_config').select('*').eq('id', 1).maybeSingle(),
       supabase.from('products').select('*').order('created_at', { ascending: true }),
       supabase.from('product_images').select('*').order('sort_order', { ascending: true }),
       supabase.from('promo_codes').select('*').order('created_at', { ascending: false }),
       supabase.from('banner_videos').select('*').order('created_at', { ascending: true }),
+      supabase.from('menu_groups').select('*').order('sort_order', { ascending: true }),
     ]);
 
     const firstError =
@@ -131,6 +200,7 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
       return {
         config: DEFAULT_CONFIG,
         products: SAMPLE_PRODUCTS,
+        menuGroups: [],
         promoCodes: [],
         videos: [],
         syncError: firstError.message,
@@ -141,6 +211,7 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
     let config: AdminConfig = DEFAULT_CONFIG;
 
     if (savedConfig) {
+      const parsedSplash = parseSplashDurations(savedConfig.splash_durations);
       config = {
         passwordHash: savedConfig.password_hash || 'REPLACE_WITH_BCRYPT_HASH',
         profileAvatar: savedConfig.profile_avatar_url ?? null,
@@ -149,7 +220,9 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
             ? savedConfig.panel_sound_enabled
             : true,
         whatsappDisplay: savedConfig.whatsapp_display?.trim() || WHATSAPP_DISPLAY,
+        splashDurations: parsedSplash,
       };
+      cacheSplashDurations(parsedSplash);
     } else {
       // Seed default admin config row if table is empty
       const initialHash = await hashPassword(DEFAULT_ADMIN_PASSWORD);
@@ -176,8 +249,20 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
       ingredients: row.ingredients || '',
       discountPercent: Number(row.discount_percent || 0),
       images: (imagesByProduct.get(row.id) || []).slice(0, 5),
+      options: parseProductOptions(row.options),
       createdAt: new Date(row.created_at).getTime(),
     }));
+
+    // Gracefully skip if menu_groups table hasn't been created in Supabase yet
+    const menuGroups: MenuGroup[] = groupsRes.error
+      ? []
+      : ((groupsRes.data || []) as DbMenuGroupRow[]).map((row, idx) => ({
+          id: row.id,
+          name: row.name,
+          productIds: parseStringArray(row.product_ids),
+          sortOrder: typeof row.sort_order === 'number' ? row.sort_order : idx,
+          createdAt: new Date(row.created_at).getTime(),
+        }));
 
     const promoRows = (promosRes.data || []) as DbPromoRow[];
     const promoCodes: PromoCode[] = promoRows.map((row) => ({
@@ -218,6 +303,7 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
     return {
       config,
       products,
+      menuGroups,
       promoCodes,
       videos,
       syncError: null,
@@ -227,6 +313,7 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
     return {
       config: DEFAULT_CONFIG,
       products: SAMPLE_PRODUCTS,
+      menuGroups: [],
       promoCodes: [],
       videos: [],
       syncError: err instanceof Error ? err.message : 'Supabase bağlantısında xəta baş verdi.',
@@ -234,18 +321,35 @@ export async function loadAdminState(): Promise<PersistedAdminState> {
   }
 }
 
-export async function saveAdminConfig(config: AdminConfig): Promise<void> {
-  const { error } = await supabase.from('admin_config').upsert(
-    {
-      id: 1,
-      password_hash: config.passwordHash,
-      profile_avatar_url: config.profileAvatar,
-      panel_sound_enabled: config.panelSoundEnabled,
-      whatsapp_display: config.whatsappDisplay,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'id' }
-  );
+export async function saveAdminConfig(
+  config: AdminConfig,
+  options?: { requireSplashColumn?: boolean }
+): Promise<void> {
+  const cleanSplash = parseSplashDurations(config.splashDurations);
+  cacheSplashDurations(cleanSplash);
+
+  const basePayload = {
+    id: 1,
+    password_hash: config.passwordHash,
+    profile_avatar_url: config.profileAvatar,
+    panel_sound_enabled: config.panelSoundEnabled,
+    whatsapp_display: config.whatsappDisplay,
+    updated_at: new Date().toISOString(),
+  };
+
+  let { error } = await supabase
+    .from('admin_config')
+    .upsert({ ...basePayload, splash_durations: cleanSplash }, { onConflict: 'id' });
+
+  if (error && error.message.toLowerCase().includes('splash_durations')) {
+    if (options?.requireSplashColumn) {
+      throw new Error(
+        "Açılış vaxtını bazaya yazmaq üçün Supabase SQL Editor-da bu kodu işlədin: ALTER TABLE admin_config ADD COLUMN IF NOT EXISTS splash_durations JSONB NOT NULL DEFAULT '[]'::jsonb;"
+      );
+    }
+    const retry = await supabase.from('admin_config').upsert(basePayload, { onConflict: 'id' });
+    error = retry.error;
+  }
 
   if (error) {
     throw new Error(`Tənzimləmələri yadda saxlamaq olmadı: ${error.message}`);
@@ -289,17 +393,30 @@ export async function broadcastSync(table: string): Promise<void> {
 }
 
 export async function putProduct(product: MenuProduct): Promise<void> {
-  const { error: prodError } = await supabase.from('products').upsert(
-    {
-      id: product.id,
-      name: product.name,
-      price: product.price,
-      ingredients: product.ingredients,
-      discount_percent: product.discountPercent,
-      created_at: new Date(product.createdAt).toISOString(),
-    },
-    { onConflict: 'id' }
-  );
+  const cleanOptions = parseProductOptions(product.options);
+  const baseRow = {
+    id: product.id,
+    name: product.name,
+    price: product.price,
+    ingredients: product.ingredients,
+    discount_percent: product.discountPercent,
+    created_at: new Date(product.createdAt).toISOString(),
+  };
+
+  let { error: prodError } = await supabase
+    .from('products')
+    .upsert({ ...baseRow, options: cleanOptions }, { onConflict: 'id' });
+
+  if (prodError && prodError.message.toLowerCase().includes('options')) {
+    if (cleanOptions.length === 0) {
+      const retry = await supabase.from('products').upsert(baseRow, { onConflict: 'id' });
+      prodError = retry.error;
+    } else {
+      throw new Error(
+        "Məhsul seçimlərini yadda saxlamaq üçün Supabase SQL Editor-da bu kodu işlədin: ALTER TABLE products ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '[]'::jsonb;"
+      );
+    }
+  }
 
   if (prodError) {
     throw new Error(`Məhsulu yadda saxlamaq olmadı: ${prodError.message}`);
@@ -336,6 +453,55 @@ export async function deleteProductById(id: string): Promise<void> {
     throw new Error(`Məhsulu silmək olmadı: ${error.message}`);
   }
   await broadcastSync('products');
+}
+
+export async function putMenuGroup(group: MenuGroup): Promise<void> {
+  const { error } = await supabase.from('menu_groups').upsert(
+    {
+      id: group.id,
+      name: group.name,
+      product_ids: group.productIds,
+      sort_order: group.sortOrder,
+      created_at: new Date(group.createdAt).toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error) {
+    const missingTable =
+      error.message.toLowerCase().includes('menu_groups') &&
+      (error.message.toLowerCase().includes('does not exist') ||
+        error.message.toLowerCase().includes('schema cache'));
+    throw new Error(
+      missingTable
+        ? 'Qrupları yadda saxlamaq üçün Supabase SQL Editor-da menu_groups cədvəlini yaradan SQL kodunu işlədin.'
+        : `Qrupu yadda saxlamaq olmadı: ${error.message}`
+    );
+  }
+  await broadcastSync('menu_groups');
+}
+
+export async function deleteMenuGroupById(id: string): Promise<void> {
+  const { error } = await supabase.from('menu_groups').delete().eq('id', id);
+  if (error) {
+    throw new Error(`Qrupu silmək olmadı: ${error.message}`);
+  }
+  await broadcastSync('menu_groups');
+}
+
+export async function reorderMenuGroups(orderedGroups: MenuGroup[]): Promise<void> {
+  const rows = orderedGroups.map((group, idx) => ({
+    id: group.id,
+    name: group.name,
+    product_ids: group.productIds,
+    sort_order: idx,
+    created_at: new Date(group.createdAt).toISOString(),
+  }));
+  const { error } = await supabase.from('menu_groups').upsert(rows, { onConflict: 'id' });
+  if (error) {
+    throw new Error(`Qrupların sırasını yadda saxlamaq olmadı: ${error.message}`);
+  }
+  await broadcastSync('menu_groups');
 }
 
 export async function putPromoCode(promo: PromoCode): Promise<void> {

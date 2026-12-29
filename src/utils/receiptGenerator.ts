@@ -1,5 +1,11 @@
-import { BRAND_NAME, MAIN_LOGO_URL, evaluatePromoCode, getDiscountedPrice } from '../constants';
-import type { CartItem, MenuProduct, PromoCode } from '../types';
+import {
+  BRAND_NAME,
+  MAIN_LOGO_URL,
+  evaluatePromoCode,
+  getDiscountedPrice,
+  getOptionsTotal,
+} from '../constants';
+import type { CartItem, MenuProduct, ProductOption, PromoCode } from '../types';
 
 export interface ReceiptImageData {
   orderNumber: string;
@@ -105,11 +111,14 @@ export async function generateReceiptImage(
     .map((ci) => {
       const prod = productMap.get(ci.productId);
       if (!prod || ci.quantity <= 0) return null;
-      const unitPrice = getDiscountedPrice(prod);
-      const lineOriginal = prod.price * ci.quantity;
+      const selectedOptions: ProductOption[] = ci.selectedOptions || [];
+      const optionsTotal = getOptionsTotal(selectedOptions);
+      const unitPrice = Number((getDiscountedPrice(prod) + optionsTotal).toFixed(2));
+      const lineOriginal = (prod.price + optionsTotal) * ci.quantity;
       const lineFinal = unitPrice * ci.quantity;
       return {
         name: prod.discountPercent > 0 ? `${prod.name} (-${prod.discountPercent}%)` : prod.name,
+        options: selectedOptions,
         qty: ci.quantity,
         unitPrice,
         lineOriginal,
@@ -156,9 +165,17 @@ export async function generateReceiptImage(
   sCtx.font = '500 19px "Plus Jakarta Sans", system-ui, sans-serif';
   const nameColMaxW = 300;
   const rowMetrics = items.map((item) => {
+    sCtx.font = '500 19px "Plus Jakarta Sans", system-ui, sans-serif';
     const wrappedName = wrapText(sCtx, item.name, nameColMaxW);
-    const height = Math.max(52, wrappedName.length * 26 + 26);
-    return { item, wrappedName, height };
+    sCtx.font = '400 15px "Plus Jakarta Sans", system-ui, sans-serif';
+    const wrappedOptions = item.options.flatMap((opt) => {
+      const priceLabel = opt.price > 0 ? `+${formatAZNPlain(opt.price)}` : 'Pulsuz';
+      return wrapText(sCtx, `+ ${opt.name} (${priceLabel})`, nameColMaxW - 14);
+    });
+    const contentH =
+      wrappedName.length * 26 + (wrappedOptions.length > 0 ? 4 + wrappedOptions.length * 21 : 0);
+    const height = Math.max(52, contentH + 26);
+    return { item, wrappedName, wrappedOptions, height };
   });
   const tableRowsH = rowMetrics.reduce((s, r) => s + r.height, 0);
 
@@ -331,16 +348,29 @@ export async function generateReceiptImage(
 
   // 6. Table Rows
   for (let i = 0; i < rowMetrics.length; i++) {
-    const { item, wrappedName, height } = rowMetrics[i];
+    const { item, wrappedName, wrappedOptions, height } = rowMetrics[i];
     const rowMidY = y + height / 2 + 6;
+    const totalTextH =
+      wrappedName.length * 26 + (wrappedOptions.length > 0 ? 4 + wrappedOptions.length * 21 : 0);
+    let textY = y + (height - totalTextH) / 2 + 19;
 
     ctx.fillStyle = INK;
     ctx.font = '500 19px "Plus Jakarta Sans", system-ui, sans-serif';
     ctx.textAlign = 'left';
-    const textStartY = y + (height - wrappedName.length * 26) / 2 + 19;
-    wrappedName.forEach((ln, li) => {
-      ctx.fillText(ln, colProductX, textStartY + li * 26);
+    wrappedName.forEach((ln) => {
+      ctx.fillText(ln, colProductX, textY);
+      textY += 26;
     });
+
+    if (wrappedOptions.length > 0) {
+      textY += 2;
+      ctx.fillStyle = MUTED;
+      ctx.font = '400 15px "Plus Jakarta Sans", system-ui, sans-serif';
+      wrappedOptions.forEach((optLine) => {
+        ctx.fillText(optLine, colProductX + 12, textY);
+        textY += 21;
+      });
+    }
 
     ctx.fillStyle = MUTED;
     ctx.font = '500 18px "Plus Jakarta Sans", system-ui, sans-serif';

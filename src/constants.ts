@@ -1,4 +1,4 @@
-import type { BannerHotspot, CartItem, MenuProduct, PromoCode, PromoEvaluation } from './types';
+import type { BannerHotspot, CartItem, MenuProduct, ProductOption, PromoCode, PromoEvaluation } from './types';
 
 export const BRAND_NAME = 'Çiğköfteci Cengiz Efendi';
 export const WHATSAPP_DISPLAY = '060-272-00-22';
@@ -21,6 +21,116 @@ export function normalizePhoneToE164(phone: string): string {
 
 export const MAX_PRODUCT_IMAGES = 5;
 export const MAX_VIDEO_DURATION_SEC = 20;
+
+export const DEFAULT_SPLASH_DURATION_SEC = 2;
+export const MAX_SPLASH_SLOTS = 4;
+export const MIN_SPLASH_DURATION_SEC = 0.5;
+export const MAX_SPLASH_DURATION_SEC = 20;
+export const RARE_SPLASH_DURATION_SEC = 5;
+export const RARE_SPLASH_CYCLE_SIZE = 50;
+
+const SPLASH_CYCLE_STORAGE_KEY = 'cengiz_splash_cycle_v1';
+const SPLASH_CACHE_STORAGE_KEY = 'cengiz_splash_durations_cache_v1';
+
+export function parseSplashDurations(raw: unknown): number[] {
+  if (!raw) return [];
+  const parsed =
+    typeof raw === 'string'
+      ? (() => {
+          try {
+            return JSON.parse(raw);
+          } catch {
+            return [];
+          }
+        })()
+      : raw;
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .map((v) => Number(String(v).replace(',', '.')))
+    .filter((n) => Number.isFinite(n) && n >= MIN_SPLASH_DURATION_SEC && n <= MAX_SPLASH_DURATION_SEC)
+    .slice(0, MAX_SPLASH_SLOTS)
+    .map((n) => Number(n.toFixed(1)));
+}
+
+export function cacheSplashDurations(durations: number[]): void {
+  try {
+    window.localStorage.setItem(SPLASH_CACHE_STORAGE_KEY, JSON.stringify(parseSplashDurations(durations)));
+  } catch {
+    // Ignore storage errors (private browsing / quota)
+  }
+}
+
+export function readCachedSplashDurations(): number[] {
+  try {
+    const raw = window.localStorage.getItem(SPLASH_CACHE_STORAGE_KEY);
+    return raw ? parseSplashDurations(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function pickRandomSplashDuration(durations: number[]): number {
+  const clean = parseSplashDurations(durations);
+  if (clean.length === 0) return DEFAULT_SPLASH_DURATION_SEC;
+  const idx = Math.floor(Math.random() * clean.length);
+  return clean[idx];
+}
+
+export function pickOpeningSplashDuration(configuredDurations: number[]): {
+  durationSec: number;
+  isRareFiveSec: boolean;
+} {
+  let isRareFiveSec = false;
+
+  try {
+    const raw = window.localStorage.getItem(SPLASH_CYCLE_STORAGE_KEY);
+    let cycle: { count: number; target: number } | null = null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed.count === 'number' &&
+        typeof parsed.target === 'number' &&
+        parsed.count >= 0 &&
+        parsed.count < RARE_SPLASH_CYCLE_SIZE &&
+        parsed.target >= 0 &&
+        parsed.target < RARE_SPLASH_CYCLE_SIZE
+      ) {
+        cycle = { count: Math.floor(parsed.count), target: Math.floor(parsed.target) };
+      }
+    }
+
+    if (!cycle) {
+      cycle = {
+        count: 0,
+        target: Math.floor(Math.random() * RARE_SPLASH_CYCLE_SIZE),
+      };
+    }
+
+    if (cycle.count === cycle.target) {
+      isRareFiveSec = true;
+    }
+
+    const nextCount = cycle.count + 1;
+    const nextCycle =
+      nextCount >= RARE_SPLASH_CYCLE_SIZE
+        ? { count: 0, target: Math.floor(Math.random() * RARE_SPLASH_CYCLE_SIZE) }
+        : { count: nextCount, target: cycle.target };
+
+    window.localStorage.setItem(SPLASH_CYCLE_STORAGE_KEY, JSON.stringify(nextCycle));
+  } catch {
+    isRareFiveSec = Math.floor(Math.random() * RARE_SPLASH_CYCLE_SIZE) === 0;
+  }
+
+  if (isRareFiveSec) {
+    return { durationSec: RARE_SPLASH_DURATION_SEC, isRareFiveSec: true };
+  }
+
+  return {
+    durationSec: pickRandomSplashDuration(configuredDurations),
+    isRareFiveSec: false,
+  };
+}
 
 export function isBannerItemExpired(expiresAt: number | null | undefined, nowMs = Date.now()): boolean {
   return expiresAt !== null && expiresAt !== undefined && nowMs >= expiresAt;
@@ -98,6 +208,22 @@ export function getDiscountedPrice(product: MenuProduct): number {
   const discount = Math.min(100, Math.max(0, product.discountPercent || 0));
   const raw = product.price * (1 - discount / 100);
   return Math.max(0, Number(raw.toFixed(2)));
+}
+
+export function getOptionsTotal(options: ProductOption[] | undefined): number {
+  if (!options || options.length === 0) return 0;
+  return Number(
+    options.reduce((sum, opt) => sum + Math.max(0, Number(opt.price) || 0), 0).toFixed(2)
+  );
+}
+
+export function buildCartItemKey(productId: string, selectedOptions: ProductOption[]): string {
+  if (!selectedOptions || selectedOptions.length === 0) return productId;
+  const ids = [...selectedOptions]
+    .map((o) => o.id)
+    .sort()
+    .join(',');
+  return `${productId}::${ids}`;
 }
 
 export function evaluatePromoCode(
@@ -200,8 +326,9 @@ export function buildWhatsAppReceipt({
     const product = productMap.get(item.productId);
     if (!product || item.quantity <= 0) continue;
 
-    const unitFinal = getDiscountedPrice(product);
-    const lineOriginal = product.price * item.quantity;
+    const optionsTotal = getOptionsTotal(item.selectedOptions);
+    const unitFinal = Number((getDiscountedPrice(product) + optionsTotal).toFixed(2));
+    const lineOriginal = (product.price + optionsTotal) * item.quantity;
     const lineFinal = unitFinal * item.quantity;
 
     originalSubtotal += lineOriginal;
@@ -214,6 +341,12 @@ export function buildWhatsAppReceipt({
     lines.push(
       `${item.quantity}x ${product.name}${discountText}`
     );
+    if (item.selectedOptions && item.selectedOptions.length > 0) {
+      for (const opt of item.selectedOptions) {
+        const optPriceLabel = opt.price > 0 ? `+${formatAZN(opt.price)}` : 'pulsuz';
+        lines.push(`   ↳ ${opt.name} (${optPriceLabel})`);
+      }
+    }
     lines.push(
       `   ${formatAZN(unitFinal)} × ${item.quantity} = ${formatAZN(lineFinal)}`
     );

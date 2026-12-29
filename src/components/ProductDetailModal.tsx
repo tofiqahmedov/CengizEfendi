@@ -282,6 +282,24 @@ export function ProductDetailModal({ product, onClose, onAddToCart }: ProductDet
               </p>
             </div>
 
+            {product.options && product.options.length > 0 && (
+              <div className="space-y-1.5 border-t border-[#ECE4E2] pt-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#6B5F5D]">
+                  Əlavə seçimlər ({product.options.length})
+                </h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {product.options.map((opt) => (
+                    <span
+                      key={opt.id}
+                      className="rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-2.5 py-1 text-xs font-medium text-[#1A1413] tabular-nums"
+                    >
+                      {opt.name} ({opt.price > 0 ? `+${formatAZN(opt.price)}` : 'Pulsuz'})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center gap-2 rounded-lg bg-[#FDF2F1] px-3.5 py-2.5 text-xs font-semibold text-[#C81D11]">
               <Truck className="h-4 w-4 shrink-0" />
               <span>Bu məhsulun çatdırılması pulsuzdur (0.00 ₼)</span>
@@ -321,7 +339,9 @@ export function ProductDetailModal({ product, onClose, onAddToCart }: ProductDet
               >
                 <ShoppingBag className="h-4 w-4" />
                 <span className="tabular-nums">
-                  Səbətə əlavə et · {formatAZN(finalPrice * quantity)}
+                  {product.options && product.options.length > 0
+                    ? `Seçim et və əlavə et · ${formatAZN(finalPrice * quantity)}`
+                    : `Səbətə əlavə et · ${formatAZN(finalPrice * quantity)}`}
                 </span>
               </button>
             </div>

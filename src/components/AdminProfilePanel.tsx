@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Camera,
   Check,
   Film,
   ImagePlus,
   KeyRound,
+  Layers,
   LogOut,
   MousePointerClick,
   Package,
@@ -14,6 +17,7 @@ import {
   Plus,
   Save,
   Tag,
+  Timer,
   Trash2,
   User,
   Volume2,
@@ -23,9 +27,15 @@ import {
 import {
   BRAND_NAME,
   CHEF_HEAD_RED_URL,
+  DEFAULT_SPLASH_DURATION_SEC,
   MAIN_LOGO_URL,
   MAX_PRODUCT_IMAGES,
+  MAX_SPLASH_DURATION_SEC,
+  MAX_SPLASH_SLOTS,
   MAX_VIDEO_DURATION_SEC,
+  MIN_SPLASH_DURATION_SEC,
+  RARE_SPLASH_CYCLE_SIZE,
+  RARE_SPLASH_DURATION_SEC,
   formatAZN,
   getDiscountedPrice,
   isBannerItemExpired,
@@ -44,7 +54,9 @@ import type {
   BannerHotspot,
   BannerMediaType,
   BannerVideoItem,
+  MenuGroup,
   MenuProduct,
+  ProductOption,
   PromoCode,
   PromoDiscountType,
 } from '../types';
@@ -52,12 +64,19 @@ import type {
 interface AdminProfilePanelProps {
   config: AdminConfig;
   products: MenuProduct[];
+  menuGroups: MenuGroup[];
   promoCodes: PromoCode[];
   videos: BannerVideoItem[];
   onExit: () => void;
-  onUpdateConfig: (next: AdminConfig) => Promise<void>;
+  onUpdateConfig: (
+    next: AdminConfig,
+    options?: { requireSplashColumn?: boolean }
+  ) => Promise<void>;
   onSaveProduct: (product: MenuProduct) => Promise<void>;
   onDeleteProduct: (id: string) => Promise<void>;
+  onSaveGroup: (group: MenuGroup) => Promise<void>;
+  onDeleteGroup: (id: string) => Promise<void>;
+  onReorderGroups: (orderedGroups: MenuGroup[]) => Promise<void>;
   onAddBannerMedia: (input: {
     file: File;
     mediaType: BannerMediaType;
@@ -81,6 +100,12 @@ interface AdminProfilePanelProps {
   onDeletePromo: (id: string) => Promise<void>;
 }
 
+interface ProductOptionDraft {
+  id: string;
+  name: string;
+  price: string;
+}
+
 interface ProductFormState {
   id: string | null;
   name: string;
@@ -88,6 +113,7 @@ interface ProductFormState {
   ingredients: string;
   discountPercent: string;
   images: string[];
+  options: ProductOptionDraft[];
 }
 
 const EMPTY_PRODUCT_FORM: ProductFormState = {
@@ -97,17 +123,34 @@ const EMPTY_PRODUCT_FORM: ProductFormState = {
   ingredients: '',
   discountPercent: '0',
   images: [],
+  options: [],
+};
+
+interface GroupFormState {
+  id: string | null;
+  name: string;
+  productIds: string[];
+}
+
+const EMPTY_GROUP_FORM: GroupFormState = {
+  id: null,
+  name: '',
+  productIds: [],
 };
 
 export function AdminProfilePanel({
   config,
   products,
+  menuGroups,
   promoCodes,
   videos,
   onExit,
   onUpdateConfig,
   onSaveProduct,
   onDeleteProduct,
+  onSaveGroup,
+  onDeleteGroup,
+  onReorderGroups,
   onAddBannerMedia,
   onUpdateBannerMedia,
   onUpdateBannerHotspots,
@@ -125,6 +168,12 @@ export function AdminProfilePanel({
   const [productSaving, setProductSaving] = useState(false);
   const [productDropActive, setProductDropActive] = useState(false);
   const productImageInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Group state
+  const [groupForm, setGroupForm] = useState<GroupFormState>(EMPTY_GROUP_FORM);
+  const [groupSaving, setGroupSaving] = useState(false);
+  const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
+  const [groupReordering, setGroupReordering] = useState(false);
 
   // Banner media (Video or Image) state
   const [videoUploading, setVideoUploading] = useState(false);
@@ -162,9 +211,16 @@ export function AdminProfilePanel({
   const [promoMax, setPromoMax] = useState('');
   const [promoError, setPromoError] = useState('');
 
-  // Profile / password / phone state
+  // Profile / password / phone / splash state
   const [phoneInput, setPhoneInput] = useState(config.whatsappDisplay);
   const [phoneError, setPhoneError] = useState('');
+  const [splashSlots, setSplashSlots] = useState<string[]>(() =>
+    Array.from({ length: MAX_SPLASH_SLOTS }, (_, idx) =>
+      config.splashDurations[idx] !== undefined ? String(config.splashDurations[idx]) : ''
+    )
+  );
+  const [splashError, setSplashError] = useState('');
+  const [splashSaving, setSplashSaving] = useState(false);
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
@@ -174,6 +230,64 @@ export function AdminProfilePanel({
   useEffect(() => {
     setPhoneInput(config.whatsappDisplay);
   }, [config.whatsappDisplay]);
+
+  useEffect(() => {
+    setSplashSlots(
+      Array.from({ length: MAX_SPLASH_SLOTS }, (_, idx) =>
+        config.splashDurations[idx] !== undefined ? String(config.splashDurations[idx]) : ''
+      )
+    );
+  }, [config.splashDurations]);
+
+  const handleSplashSlotChange = (index: number, value: string) => {
+    setSplashSlots((prev) => prev.map((item, i) => (i === index ? value : item)));
+    if (splashError) setSplashError('');
+  };
+
+  const handleResetSplashSlots = () => {
+    sound('click');
+    setSplashSlots(Array.from({ length: MAX_SPLASH_SLOTS }, () => ''));
+    setSplashError('');
+  };
+
+  const handleSplashSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSplashError('');
+
+    const parsed: number[] = [];
+    for (let i = 0; i < splashSlots.length; i += 1) {
+      const raw = splashSlots[i].trim();
+      if (!raw) continue;
+      const num = Number(raw.replace(',', '.'));
+      if (!Number.isFinite(num) || num < MIN_SPLASH_DURATION_SEC || num > MAX_SPLASH_DURATION_SEC) {
+        sound('error');
+        setSplashError(
+          `${i + 1}-ci xana ${MIN_SPLASH_DURATION_SEC} ilə ${MAX_SPLASH_DURATION_SEC} saniyə arasında olmalıdır.`
+        );
+        return;
+      }
+      parsed.push(Number(num.toFixed(1)));
+    }
+
+    setSplashSaving(true);
+    try {
+      await onUpdateConfig(
+        { ...config, splashDurations: parsed },
+        { requireSplashColumn: true }
+      );
+      sound('success');
+      showToast(
+        parsed.length > 0
+          ? `Açılış vaxtları yadda saxlanıldı (${parsed.join(', ')} san).`
+          : `Standart açılış vaxtı (${DEFAULT_SPLASH_DURATION_SEC} san) aktiv edildi.`
+      );
+    } catch (err) {
+      sound('error');
+      setSplashError(err instanceof Error ? err.message : 'Açılış vaxtını yadda saxlamaq olmadı.');
+    } finally {
+      setSplashSaving(false);
+    }
+  };
 
   const showToast = (text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ text, type });
@@ -273,6 +387,36 @@ export function AdminProfilePanel({
     }));
   };
 
+  const handleAddOptionRow = () => {
+    sound('click');
+    setProductForm((prev) => ({
+      ...prev,
+      options: [
+        ...prev.options,
+        {
+          id: `opt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: '',
+          price: '0',
+        },
+      ],
+    }));
+  };
+
+  const handleUpdateOptionRow = (id: string, field: 'name' | 'price', value: string) => {
+    setProductForm((prev) => ({
+      ...prev,
+      options: prev.options.map((opt) => (opt.id === id ? { ...opt, [field]: value } : opt)),
+    }));
+  };
+
+  const handleRemoveOptionRow = (id: string) => {
+    sound('click');
+    setProductForm((prev) => ({
+      ...prev,
+      options: prev.options.filter((opt) => opt.id !== id),
+    }));
+  };
+
   const handleStartEditProduct = (product: MenuProduct) => {
     sound('click');
     setProductForm({
@@ -282,6 +426,11 @@ export function AdminProfilePanel({
       ingredients: product.ingredients,
       discountPercent: String(product.discountPercent || 0),
       images: [...product.images],
+      options: (product.options || []).map((opt) => ({
+        id: opt.id,
+        name: opt.name,
+        price: String(opt.price),
+      })),
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -317,6 +466,24 @@ export function AdminProfilePanel({
         ? products.find((p) => p.id === productForm.id)
         : undefined;
 
+      const cleanOptions: ProductOption[] = [];
+      for (const opt of productForm.options) {
+        const optName = opt.name.trim();
+        if (!optName) continue;
+        const optPrice = Number((opt.price || '0').replace(',', '.'));
+        if (!Number.isFinite(optPrice) || optPrice < 0) {
+          sound('error');
+          showToast(`"${optName}" seçimi üçün düzgün qiymət daxil edin.`, 'err');
+          setProductSaving(false);
+          return;
+        }
+        cleanOptions.push({
+          id: opt.id,
+          name: optName,
+          price: Number(optPrice.toFixed(2)),
+        });
+      }
+
       const payload: MenuProduct = {
         id: productForm.id || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         name: cleanName,
@@ -324,6 +491,7 @@ export function AdminProfilePanel({
         ingredients: productForm.ingredients.trim(),
         discountPercent: Number(parsedDiscount.toFixed(0)),
         images: productForm.images.slice(0, MAX_PRODUCT_IMAGES),
+        options: cleanOptions,
         createdAt: existing ? existing.createdAt : Date.now(),
       };
 
@@ -365,6 +533,104 @@ export function AdminProfilePanel({
     } catch (err) {
       sound('error');
       showToast(err instanceof Error ? err.message : 'Məhsulu silmək olmadı.', 'err');
+    }
+  };
+
+  /* ---------------- MENU GROUPS HANDLERS ---------------- */
+
+  const sortedMenuGroups = [...menuGroups].sort((a, b) => a.sortOrder - b.sortOrder);
+
+  const handleToggleGroupProduct = (productId: string) => {
+    sound('click');
+    setGroupForm((prev) => ({
+      ...prev,
+      productIds: prev.productIds.includes(productId)
+        ? prev.productIds.filter((id) => id !== productId)
+        : [...prev.productIds, productId],
+    }));
+  };
+
+  const handleStartEditGroup = (group: MenuGroup) => {
+    sound('click');
+    setGroupForm({
+      id: group.id,
+      name: group.name,
+      productIds: [...group.productIds],
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleClearGroupForm = () => {
+    sound('click');
+    setGroupForm(EMPTY_GROUP_FORM);
+  };
+
+  const handleGroupSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanName = groupForm.name.trim();
+    if (!cleanName) {
+      sound('error');
+      showToast('Qrupun adını daxil edin.', 'err');
+      return;
+    }
+
+    setGroupSaving(true);
+    try {
+      const existing = groupForm.id
+        ? menuGroups.find((g) => g.id === groupForm.id)
+        : undefined;
+      const validIds = groupForm.productIds.filter((pid) => products.some((p) => p.id === pid));
+
+      const payload: MenuGroup = {
+        id: groupForm.id || `grp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: cleanName,
+        productIds: validIds,
+        sortOrder: existing ? existing.sortOrder : menuGroups.length,
+        createdAt: existing ? existing.createdAt : Date.now(),
+      };
+
+      await onSaveGroup(payload);
+      sound('success');
+      showToast(existing ? 'Qrup yeniləndi.' : 'Yeni qrup yaradıldı.');
+      setGroupForm(EMPTY_GROUP_FORM);
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Qrupu yadda saxlamaq olmadı.', 'err');
+    } finally {
+      setGroupSaving(false);
+    }
+  };
+
+  const handleConfirmDeleteGroup = async (id: string) => {
+    try {
+      await onDeleteGroup(id);
+      sound('delete');
+      setConfirmDeleteGroupId(null);
+      if (groupForm.id === id) setGroupForm(EMPTY_GROUP_FORM);
+      showToast('Qrup silindi.');
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Qrupu silmək olmadı.', 'err');
+    }
+  };
+
+  const handleMoveGroup = async (index: number, direction: 'up' | 'down') => {
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= sortedMenuGroups.length || groupReordering) return;
+    const reordered = [...sortedMenuGroups];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIndex, 0, moved);
+    const normalized = reordered.map((g, i) => ({ ...g, sortOrder: i }));
+
+    setGroupReordering(true);
+    try {
+      await onReorderGroups(normalized);
+      sound('click');
+    } catch (err) {
+      sound('error');
+      showToast(err instanceof Error ? err.message : 'Sıralamanı yeniləmək olmadı.', 'err');
+    } finally {
+      setGroupReordering(false);
     }
   };
 
@@ -726,6 +992,7 @@ export function AdminProfilePanel({
 
   const tabs: { id: AdminTab; label: string; icon: typeof Package; count?: number }[] = [
     { id: 'products', label: 'Məhsullar', icon: Package, count: products.length },
+    { id: 'groups', label: 'Qruplar', icon: Layers, count: menuGroups.length },
     { id: 'videos', label: 'Video və Şəkil', icon: Film, count: videos.length },
     { id: 'promos', label: 'Promo kodlar', icon: Tag, count: promoCodes.length },
     { id: 'profile', label: 'Profil və Şifrə', icon: KeyRound },
@@ -1008,6 +1275,71 @@ export function AdminProfilePanel({
                 </p>
               </div>
 
+              {/* Product Options / Add-ons */}
+              <div className="space-y-2.5 border-t border-[#F4ECEA] pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <label className="text-xs font-bold text-[#6B5F5D]">
+                      Seçimlər (əlavə / opsionlar)
+                    </label>
+                    <p className="text-[11px] text-[#8A7D7A]">
+                      Müştəri səbətə əlavə edəndə açılır, qiymət məhsulun üzərinə gəlir.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddOptionRow}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#C81D11]/40 bg-[#FDF2F1] px-2.5 py-1.5 text-xs font-bold text-[#C81D11] transition hover:bg-[#FCE5E3] whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Seçim əlavə et</span>
+                  </button>
+                </div>
+
+                {productForm.options.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2.5 text-[11px] text-[#8A7D7A]">
+                    Seçim yoxdur. Məsələn: Bol nar əşisi (+0.50 ₼), Ekstra acılı (0 ₼).
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {productForm.options.map((opt, idx) => (
+                      <div key={opt.id} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={opt.name}
+                          onChange={(e) => handleUpdateOptionRow(opt.id, 'name', e.target.value)}
+                          placeholder={`Seçim ${idx + 1} adı`}
+                          className="min-w-0 flex-1 rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3 py-2 text-xs font-medium outline-none focus:border-[#C81D11] focus:bg-white sm:text-sm"
+                        />
+                        <div className="relative w-24 shrink-0">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={opt.price}
+                            onChange={(e) => handleUpdateOptionRow(opt.id, 'price', e.target.value)}
+                            placeholder="0"
+                            aria-label="Seçim qiyməti"
+                            className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] py-2 pl-2.5 pr-6 font-mono text-xs tabular-nums outline-none focus:border-[#C81D11] focus:bg-white sm:text-sm"
+                          />
+                          <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 font-mono text-xs text-[#8A7D7A]">
+                            ₼
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveOptionRow(opt.id)}
+                          aria-label="Seçimi sil"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2D8D5] text-[#C81D11] transition hover:bg-[#FDF2F1]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="submit"
                 disabled={productSaving}
@@ -1080,6 +1412,11 @@ export function AdminProfilePanel({
                               </>
                             )}
                             <span className="text-[#8A7D7A]">· {product.images.length} şəkil</span>
+                            {(product.options?.length ?? 0) > 0 && (
+                              <span className="font-semibold text-[#6B5F5D]">
+                                · {product.options!.length} seçim
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1152,6 +1489,238 @@ export function AdminProfilePanel({
                             </button>
                           )}
                         </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== MENU GROUPS TAB ==================== */}
+        {activeTab === 'groups' && (
+          <div className="grid gap-6 lg:grid-cols-[0.95fr_1.05fr]">
+            {/* Create / Edit Group Form */}
+            <form
+              onSubmit={handleGroupSubmit}
+              className="space-y-4 rounded-2xl border border-[#ECE4E2] bg-white p-5 sm:p-6 self-start"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-lg font-bold text-[#1A1413]">
+                  {groupForm.id ? 'Qrupu redaktə et' : 'Yeni qrup yarat'}
+                </h2>
+                {groupForm.id && (
+                  <button
+                    type="button"
+                    onClick={handleClearGroupForm}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#6B5F5D] hover:text-[#C81D11]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Ləğv et</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-[#6B5F5D]">Qrupun adı</label>
+                <input
+                  type="text"
+                  value={groupForm.name}
+                  onChange={(e) => setGroupForm((prev) => ({ ...prev, name: e.target.value }))}
+                  placeholder="Məs: Dürümlər, Porsiyonlar, İçkilər"
+                  className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#C81D11] focus:bg-white"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-[#6B5F5D]">
+                    Bu qrupa daxil olan məhsullar
+                  </label>
+                  <span className="font-mono text-xs text-[#8A7D7A] tabular-nums">
+                    {groupForm.productIds.length} seçilib
+                  </span>
+                </div>
+
+                {products.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-[#E2D8D5] bg-[#FAF8F7] px-4 py-6 text-center text-xs text-[#8A7D7A]">
+                    Əvvəlcə «Məhsullar» bölməsindən məhsul əlavə edin.
+                  </p>
+                ) : (
+                  <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
+                    {products.map((product) => {
+                      const selected = groupForm.productIds.includes(product.id);
+                      return (
+                        <button
+                          key={product.id}
+                          type="button"
+                          onClick={() => handleToggleGroupProduct(product.id)}
+                          className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2 text-left transition ${
+                            selected
+                              ? 'border-[#C81D11] bg-[#FDF2F1]'
+                              : 'border-[#ECE4E2] bg-[#FAF8F7] hover:border-[#C81D11]/40 hover:bg-white'
+                          }`}
+                        >
+                          <span
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition ${
+                              selected
+                                ? 'border-[#C81D11] bg-[#C81D11] text-white'
+                                : 'border-[#CFC4C0] bg-white'
+                            }`}
+                          >
+                            {selected && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+                          </span>
+                          <img
+                            src={product.images[0] || CHEF_HEAD_RED_URL}
+                            alt={product.name}
+                            referrerPolicy="no-referrer"
+                            className="h-9 w-9 shrink-0 rounded-md bg-white object-cover"
+                          />
+                          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-[#1A1413]">
+                            {product.name}
+                          </span>
+                          <span className="font-mono text-xs font-bold text-[#C81D11] tabular-nums shrink-0">
+                            {formatAZN(getDiscountedPrice(product))}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={groupSaving}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#C81D11] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#9E140B] disabled:opacity-60"
+              >
+                {groupForm.id ? (
+                  <>
+                    <Save className="h-4 w-4" />
+                    <span>Dəyişiklikləri yadda saxla</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-4 w-4" />
+                    <span>Qrupu əlavə et</span>
+                  </>
+                )}
+              </button>
+            </form>
+
+            {/* Groups List with Ordering */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="font-display text-lg font-bold text-[#1A1413]">
+                  Menyu qrupları ({sortedMenuGroups.length})
+                </h2>
+                {sortedMenuGroups.length > 1 && (
+                  <p className="text-xs text-[#8A7D7A]">
+                    Ox düymələri ilə sıranı dəyişin
+                  </p>
+                )}
+              </div>
+
+              {sortedMenuGroups.length === 0 ? (
+                <div className="rounded-2xl border border-[#ECE4E2] bg-white p-10 text-center text-sm text-[#6B5F5D]">
+                  Hələ qrup yaradılmayıb. Soldakı formadan qrup yaradıb məhsulları bölüşdürün.
+                </div>
+              ) : (
+                sortedMenuGroups.map((group, index) => {
+                  const groupProducts = group.productIds
+                    .map((id) => products.find((p) => p.id === id))
+                    .filter((p): p is MenuProduct => Boolean(p));
+                  const isConfirming = confirmDeleteGroupId === group.id;
+
+                  return (
+                    <div
+                      key={group.id}
+                      className="space-y-3 rounded-2xl border border-[#ECE4E2] bg-white p-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[#C81D11] tabular-nums">
+                              {String(index + 1).padStart(2, '0')}.
+                            </span>
+                            <h3 className="font-display text-base font-bold text-[#1A1413] truncate">
+                              {group.name}
+                            </h3>
+                          </div>
+                          <p className="text-xs text-[#6B5F5D] line-clamp-2">
+                            {groupProducts.length > 0
+                              ? `${groupProducts.length} məhsul: ${groupProducts
+                                  .map((p) => p.name)
+                                  .join(', ')}`
+                              : 'Bu qrupda hələ məhsul yoxdur.'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={index === 0 || groupReordering}
+                            onClick={() => handleMoveGroup(index, 'up')}
+                            aria-label="Yuxarı qaldır"
+                            title="Yuxarı qaldır"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] text-[#1A1413] transition hover:border-[#C81D11] hover:text-[#C81D11] disabled:opacity-35"
+                          >
+                            <ArrowUp className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={index === sortedMenuGroups.length - 1 || groupReordering}
+                            onClick={() => handleMoveGroup(index, 'down')}
+                            aria-label="Aşağı sal"
+                            title="Aşağı sal"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] text-[#1A1413] transition hover:border-[#C81D11] hover:text-[#C81D11] disabled:opacity-35"
+                          >
+                            <ArrowDown className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 border-t border-[#F4ECEA] pt-3">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditGroup(group)}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E2D8D5] bg-white px-3 py-1.5 text-xs font-semibold text-[#1A1413] hover:bg-[#FAF8F7]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Redaktə et</span>
+                        </button>
+
+                        {isConfirming ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmDeleteGroup(group.id)}
+                              className="min-h-[34px] rounded-lg bg-[#C81D11] px-3 py-1.5 text-xs font-bold text-white"
+                            >
+                              Təsdiqlə
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteGroupId(null)}
+                              className="min-h-[34px] rounded-lg border border-[#E2D8D5] px-2.5 py-1.5 text-xs font-semibold text-[#6B5F5D]"
+                            >
+                              Yox
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sound('click');
+                              setConfirmDeleteGroupId(group.id);
+                            }}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E2D8D5] px-3 py-1.5 text-xs font-semibold text-[#C81D11] hover:bg-[#FDF2F1]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Sil</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1622,91 +2191,175 @@ export function AdminProfilePanel({
         {/* ==================== PROFILE & PASSWORD TAB ==================== */}
         {activeTab === 'profile' && (
           <div className="grid gap-6 md:grid-cols-2">
-            {/* Avatar Card */}
-            <div className="space-y-5 rounded-2xl border border-[#ECE4E2] bg-white p-6">
-              <div className="space-y-1">
-                <h2 className="font-display text-lg font-bold text-[#1A1413]">Profil şəkli</h2>
-                <p className="text-sm text-[#6B5F5D]">
-                  Bu şəkil saytın sol üst küncündəki profil düyməsində görünəcək.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-5">
-                <div className="h-24 w-24 shrink-0 overflow-hidden rounded-full border-2 border-[#C81D11] bg-[#FAF8F7]">
-                  {config.profileAvatar ? (
-                    <img
-                      src={config.profileAvatar}
-                      alt="Profil şəkli"
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-[#C81D11]">
-                      <User className="h-10 w-10" />
-                    </div>
-                  )}
+            {/* Avatar & Opening Splash Column */}
+            <div className="space-y-6">
+              {/* Avatar Card */}
+              <div className="space-y-5 rounded-2xl border border-[#ECE4E2] bg-white p-6">
+                <div className="space-y-1">
+                  <h2 className="font-display text-lg font-bold text-[#1A1413]">Profil şəkli</h2>
+                  <p className="text-sm text-[#6B5F5D]">
+                    Bu şəkil saytın sol üst küncündəki profil düyməsində görünəcək.
+                  </p>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    ref={avatarInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleAvatarUpload}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => avatarInputRef.current?.click()}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#C81D11] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#9E140B]"
-                  >
-                    <Camera className="h-4 w-4" />
-                    <span>Şəkli dəyiş</span>
-                  </button>
-                  {config.profileAvatar && (
+                <div className="flex flex-wrap items-center gap-5">
+                  <div className="h-24 w-24 shrink-0 overflow-hidden rounded-full border-2 border-[#C81D11] bg-[#FAF8F7]">
+                    {config.profileAvatar ? (
+                      <img
+                        src={config.profileAvatar}
+                        alt="Profil şəkli"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-[#C81D11]">
+                        <User className="h-10 w-10" />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      ref={avatarInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleAvatarUpload}
+                      className="hidden"
+                    />
                     <button
                       type="button"
-                      onClick={handleRemoveAvatar}
-                      className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#E2D8D5] px-4 py-2 text-xs font-semibold text-[#C81D11] hover:bg-[#FDF2F1]"
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#C81D11] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#9E140B]"
                     >
-                      <Trash2 className="h-4 w-4" />
-                      <span>Sil</span>
+                      <Camera className="h-4 w-4" />
+                      <span>Şəkli dəyiş</span>
+                    </button>
+                    {config.profileAvatar && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveAvatar}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#E2D8D5] px-4 py-2 text-xs font-semibold text-[#C81D11] hover:bg-[#FDF2F1]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        <span>Sil</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="border-t border-[#ECE4E2] pt-5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-sm font-bold text-[#1A1413]">Panel səsi</p>
+                      <p className="text-xs text-[#6B5F5D]">
+                        Profil panelində əməliyyat səslərini açıb bağlayın.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleSound}
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                        config.panelSoundEnabled
+                          ? 'bg-[#C81D11] text-white'
+                          : 'border border-[#E2D8D5] bg-[#FAF8F7] text-[#6B5F5D]'
+                      }`}
+                    >
+                      {config.panelSoundEnabled ? (
+                        <>
+                          <Volume2 className="h-4 w-4" />
+                          <span>Açıq</span>
+                        </>
+                      ) : (
+                        <>
+                          <VolumeX className="h-4 w-4" />
+                          <span>Bağlı</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Opening Splash Screen Duration Card */}
+              <form
+                onSubmit={handleSplashSubmit}
+                className="space-y-4 rounded-2xl border border-[#ECE4E2] bg-white p-6"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <h2 className="flex items-center gap-2 font-display text-lg font-bold text-[#1A1413]">
+                      <Timer className="h-5 w-5 text-[#C81D11]" />
+                      <span>Açılış yükləmə vaxtı</span>
+                    </h2>
+                    <p className="text-sm text-[#6B5F5D]">
+                      Sayt açılanda çıxan yükləmə ekranı üçün maksimum {MAX_SPLASH_SLOTS} random
+                      saniyə yazın. Hər girişdə bunlardan biri təsadüfi seçilir.
+                    </p>
+                  </div>
+                  {splashSlots.some((s) => s.trim() !== '') && (
+                    <button
+                      type="button"
+                      onClick={handleResetSplashSlots}
+                      className="text-xs font-semibold text-[#6B5F5D] hover:text-[#C81D11] whitespace-nowrap shrink-0"
+                    >
+                      Təmizlə
                     </button>
                   )}
                 </div>
-              </div>
 
-              <div className="border-t border-[#ECE4E2] pt-5">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-bold text-[#1A1413]">Panel səsi</p>
-                    <p className="text-xs text-[#6B5F5D]">
-                      Profil panelində əməliyyat səslərini açıb bağlayın.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleToggleSound}
-                    className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
-                      config.panelSoundEnabled
-                        ? 'bg-[#C81D11] text-white'
-                        : 'border border-[#E2D8D5] bg-[#FAF8F7] text-[#6B5F5D]'
-                    }`}
-                  >
-                    {config.panelSoundEnabled ? (
-                      <>
-                        <Volume2 className="h-4 w-4" />
-                        <span>Açıq</span>
-                      </>
-                    ) : (
-                      <>
-                        <VolumeX className="h-4 w-4" />
-                        <span>Bağlı</span>
-                      </>
-                    )}
-                  </button>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {splashSlots.map((val, idx) => (
+                    <div key={idx} className="space-y-1">
+                      <label className="block text-[11px] font-bold text-[#6B5F5D]">
+                        Vaxt {idx + 1}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          step="0.1"
+                          min={MIN_SPLASH_DURATION_SEC}
+                          max={MAX_SPLASH_DURATION_SEC}
+                          value={val}
+                          onChange={(e) => handleSplashSlotChange(idx, e.target.value)}
+                          placeholder={idx === 0 ? '1' : idx === 1 ? '2' : idx === 2 ? '3' : '—'}
+                          className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] py-2.5 pl-3 pr-9 font-mono text-sm outline-none focus:border-[#C81D11] focus:bg-white tabular-nums"
+                        />
+                        <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#8A7D7A]">
+                          san
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              </div>
+
+                <div className="rounded-xl border border-[#ECE4E2] bg-[#FAF8F7] px-3.5 py-2.5 text-xs text-[#6B5F5D] space-y-1">
+                  <p>
+                    <span className="font-bold text-[#1A1413]">Cari rejim:</span>{' '}
+                    {config.splashDurations.length > 0
+                      ? `Random — ${config.splashDurations.map((s) => `${s} san`).join(', ')}`
+                      : `Standart ${DEFAULT_SPLASH_DURATION_SEC} saniyə`}
+                  </p>
+                  <p className="text-[#9E140B] font-semibold">
+                    Hər {RARE_SPLASH_CYCLE_SIZE} girişdən biri həmişə {RARE_SPLASH_DURATION_SEC}{' '}
+                    saniyə açılır.
+                  </p>
+                </div>
+
+                {splashError && (
+                  <p className="text-xs font-semibold text-[#C81D11]" role="alert">
+                    {splashError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={splashSaving}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#C81D11] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#9E140B] disabled:opacity-60"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>{splashSaving ? 'Yadda saxlanılır...' : 'Yükləmə vaxtını yadda saxla'}</span>
+                </button>
+              </form>
             </div>
 
             {/* Password & Phone Column */}

@@ -1,12 +1,27 @@
-import { BRAND_NAME, CHEF_HEAD_RED_URL } from '../constants';
+import { useEffect, useRef } from 'react';
+import { BRAND_NAME, CHEF_HEAD_RED_URL, DEFAULT_SPLASH_DURATION_SEC } from '../constants';
 
 interface SplashScreenProps {
   visible: boolean;
   isInitial?: boolean;
   label?: string;
+  durationSec?: number;
 }
 
-export function SplashScreen({ visible, isInitial = false, label }: SplashScreenProps) {
+export function SplashScreen({
+  visible,
+  isInitial = false,
+  label,
+  durationSec = DEFAULT_SPLASH_DURATION_SEC,
+}: SplashScreenProps) {
+  const barRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!barRef.current || !isInitial || !visible) return;
+    const safeSec = Math.max(0.5, durationSec - 0.05);
+    barRef.current.style.animationDuration = `${safeSec}s`;
+  }, [durationSec, isInitial, visible]);
+
   if (!visible) return null;
 
   return (
@@ -37,7 +52,10 @@ export function SplashScreen({ visible, isInitial = false, label }: SplashScreen
 
         {isInitial && (
           <div className="h-1 w-44 overflow-hidden rounded-full bg-[#F2E6E4]">
-            <div className="h-full w-full animate-splash-progress rounded-full bg-[#C81D11]" />
+            <div
+              ref={barRef}
+              className="h-full w-full animate-splash-progress rounded-full bg-[#C81D11]"
+            />
           </div>
         )}
       </div>

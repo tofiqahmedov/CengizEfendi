@@ -90,6 +90,12 @@ export function ProductCard({
               {product.ingredients}
             </p>
           )}
+
+          {product.options && product.options.length > 0 && (
+            <p className="text-xs font-semibold text-[#C81D11]">
+              + {product.options.length} əlavə seçim mövcuddur
+            </p>
+          )}
         </div>
 
         <div className="mt-auto flex items-end justify-between gap-3 border-t border-[#F4ECEA] pt-4">

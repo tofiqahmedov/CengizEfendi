@@ -154,8 +154,24 @@
   animation: gentleShake 0.38s ease-in-out;
 }
 
+@keyframes groupFocus {
+  0% {
+    background-color: #FDF2F1;
+    box-shadow: 0 0 0 4px rgba(200, 29, 11, 0.22);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 rgba(200, 29, 11, 0);
+  }
+}
+
 .animate-video-enter {
   animation: videoEnter 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-group-focus {
+  border-radius: 0.75rem;
+  animation: groupFocus 1.1s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -166,7 +182,8 @@
   .animate-modal-in,
   .animate-drawer-in,
   .animate-shake,
-  .animate-video-enter {
+  .animate-video-enter,
+  .animate-group-focus {
     animation: none !important;
   }
 }

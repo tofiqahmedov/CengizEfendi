@@ -20,6 +20,7 @@ import {
   evaluatePromoCode,
   formatAZN,
   getDiscountedPrice,
+  getOptionsTotal,
 } from '../constants';
 import {
   generateReceiptImage,
@@ -38,8 +39,8 @@ interface CartDrawerProps {
   appliedPromo: PromoCode | null;
   whatsappDisplay: string;
   onApplyPromo: (promo: PromoCode | null) => void;
-  onUpdateQty: (productId: string, delta: number) => void;
-  onRemoveItem: (productId: string) => void;
+  onUpdateQty: (cartKey: string, delta: number) => void;
+  onRemoveItem: (cartKey: string) => void;
   onClearCart: () => void;
 }
 
@@ -83,14 +84,14 @@ export function CartDrawer({
     }))
     .filter((entry): entry is { item: CartItem; product: MenuProduct } => Boolean(entry.product));
 
-  const originalSubtotal = detailedItems.reduce(
-    (sum, entry) => sum + entry.product.price * entry.item.quantity,
-    0
-  );
-  const afterProductDiscount = detailedItems.reduce(
-    (sum, entry) => sum + getDiscountedPrice(entry.product) * entry.item.quantity,
-    0
-  );
+  const originalSubtotal = detailedItems.reduce((sum, entry) => {
+    const optTotal = getOptionsTotal(entry.item.selectedOptions);
+    return sum + (entry.product.price + optTotal) * entry.item.quantity;
+  }, 0);
+  const afterProductDiscount = detailedItems.reduce((sum, entry) => {
+    const optTotal = getOptionsTotal(entry.item.selectedOptions);
+    return sum + (getDiscountedPrice(entry.product) + optTotal) * entry.item.quantity;
+  }, 0);
   const productSavings = Number((originalSubtotal - afterProductDiscount).toFixed(2));
   const totalCount = detailedItems.reduce((sum, entry) => sum + entry.item.quantity, 0);
 
@@ -281,11 +282,13 @@ export function CartDrawer({
                 </div>
 
                 {detailedItems.map(({ item, product }) => {
-                  const unitFinal = getDiscountedPrice(product);
+                  const selectedOptions = item.selectedOptions || [];
+                  const optionsTotal = getOptionsTotal(selectedOptions);
+                  const unitFinal = Number((getDiscountedPrice(product) + optionsTotal).toFixed(2));
                   const lineTotal = unitFinal * item.quantity;
                   return (
                     <div
-                      key={product.id}
+                      key={item.key}
                       className="flex gap-3 rounded-xl border border-[#ECE4E2] bg-white p-3"
                     >
                       <img
@@ -300,14 +303,29 @@ export function CartDrawer({
                             <p className="text-sm font-bold text-[#1A1413] truncate">
                               {product.name}
                             </p>
-                            <p className="font-mono text-xs text-[#6B5F5D] tabular-nums">
+                            {selectedOptions.length > 0 && (
+                              <ul className="mt-1 space-y-0.5 border-l-2 border-[#C81D11]/30 pl-2">
+                                {selectedOptions.map((opt) => (
+                                  <li
+                                    key={opt.id}
+                                    className="flex items-center justify-between gap-2 text-[11px] text-[#6B5F5D]"
+                                  >
+                                    <span className="truncate">+ {opt.name}</span>
+                                    <span className="font-mono font-semibold text-[#C81D11] tabular-nums shrink-0">
+                                      {opt.price > 0 ? `+${formatAZN(opt.price)}` : 'Pulsuz'}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            <p className="mt-1 font-mono text-xs text-[#6B5F5D] tabular-nums">
                               {formatAZN(unitFinal)} / ədəd
                               {product.discountPercent > 0 ? ` · -${product.discountPercent}%` : ''}
                             </p>
                           </div>
                           <button
                             type="button"
-                            onClick={() => onRemoveItem(product.id)}
+                            onClick={() => onRemoveItem(item.key)}
                             aria-label={`${product.name} sil`}
                             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#8A7D7A] transition hover:bg-[#FDF2F1] hover:text-[#C81D11]"
                           >
@@ -319,7 +337,7 @@ export function CartDrawer({
                           <div className="flex items-center gap-1 rounded-md border border-[#E2D8D5] p-0.5">
                             <button
                               type="button"
-                              onClick={() => onUpdateQty(product.id, -1)}
+                              onClick={() => onUpdateQty(item.key, -1)}
                               aria-label="Azalt"
                               className="flex h-7 w-7 items-center justify-center rounded text-[#1A1413] hover:bg-[#FAF8F7]"
                             >
@@ -330,7 +348,7 @@ export function CartDrawer({
                             </span>
                             <button
                               type="button"
-                              onClick={() => onUpdateQty(product.id, 1)}
+                              onClick={() => onUpdateQty(item.key, 1)}
                               aria-label="Artır"
                               className="flex h-7 w-7 items-center justify-center rounded text-[#1A1413] hover:bg-[#FAF8F7]"
                             >
