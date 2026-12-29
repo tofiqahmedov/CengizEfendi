@@ -838,15 +838,15 @@ export default function App() {
 
           {/* Clean Branded Footer */}
           <footer id="elaqe" className="bg-[#C81D11] text-white">
-            <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 px-5 py-10 sm:flex-row sm:items-center sm:px-8">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-5">
+            <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-4 px-5 py-5 sm:flex-row sm:items-center sm:px-8 sm:py-6">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-4">
                 <img
                   src={MAIN_LOGO_URL}
                   alt={BRAND_NAME}
                   referrerPolicy="no-referrer"
-                  className="h-12 w-auto rounded-md border border-white/20 object-contain"
+                  className="h-11 w-auto rounded-md border border-white/20 object-contain"
                 />
-                <div className="space-y-1 text-sm text-white/90">
+                <div className="space-y-0.5 text-sm text-white/90">
                   <p className="font-display text-base font-bold text-white">{BRAND_NAME}</p>
                   <p className="flex items-center gap-1.5 text-xs">
                     <Truck className="h-3.5 w-3.5" />
@@ -855,19 +855,29 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex flex-col items-start gap-2 sm:items-end">
+              <div className="flex flex-col items-start gap-1.5 sm:items-end">
                 <a
                   href={`https://wa.me/${activeWhatsappE164}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-sm font-bold text-[#C81D11] transition hover:bg-[#FAF8F7]"
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-bold text-[#C81D11] transition hover:bg-[#FAF8F7]"
                 >
                   <MessageCircle className="h-4 w-4" />
                   <span className="font-mono tabular-nums">{activeWhatsappDisplay}</span>
                 </a>
-                <p className="text-xs text-white/75">
+                <p className="text-[11px] text-white/75">
                   © {new Date().getFullYear()} {BRAND_NAME}
                 </p>
+              </div>
+            </div>
+
+            <div className="border-t border-white/15 bg-[#C81D11]">
+              <div className="mx-auto flex max-w-5xl items-center justify-center px-3 py-1.5 sm:py-2">
+                <img
+                  src="/assets/aistudio/image_23d44f2b_0eedd1af.jpg"
+                  alt="Vercel, Google, Supabase, GitHub — Created by Tofiq Ahmedov"
+                  className="h-14 w-auto max-w-full object-contain sm:h-16 md:h-[76px]"
+                />
               </div>
             </div>
           </footer>
