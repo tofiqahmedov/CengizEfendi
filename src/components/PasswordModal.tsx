@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Lock, X } from 'lucide-react';
 import { BRAND_NAME, CHEF_HEAD_RED_URL } from '../constants';
 
@@ -13,8 +13,18 @@ export function PasswordModal({ open, onClose, onVerify }: PasswordModalProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [shakeKey, setShakeKey] = useState(0);
-
   const [submitting, setSubmitting] = useState(false);
+  const [inputLocked, setInputLocked] = useState(true);
+
+  useEffect(() => {
+    if (open) {
+      setValue('');
+      setError('');
+      setShowPassword(false);
+      setSubmitting(false);
+      setInputLocked(true);
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -23,6 +33,7 @@ export function PasswordModal({ open, onClose, onVerify }: PasswordModalProps) {
     setError('');
     setShowPassword(false);
     setSubmitting(false);
+    setInputLocked(true);
     onClose();
   };
 
@@ -83,18 +94,37 @@ export function PasswordModal({ open, onClose, onVerify }: PasswordModalProps) {
           </h2>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
           <div className="relative">
             <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B5F5D]" />
             <input
               type={showPassword ? 'text' : 'password'}
+              name="profile_gate_pin"
+              id="profile_gate_pin"
+              autoComplete="new-password"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-form-type="other"
+              readOnly={inputLocked}
+              onPointerDown={() => setInputLocked(false)}
+              onTouchStart={() => setInputLocked(false)}
+              onKeyDown={() => setInputLocked(false)}
+              onFocus={() => {
+                // Keep empty if browser attempted to autofill prior to user interaction
+                if (inputLocked) {
+                  setValue('');
+                }
+              }}
               value={value}
               onChange={(e) => {
+                setInputLocked(false);
                 setValue(e.target.value);
                 if (error) setError('');
               }}
               placeholder="Şifrənizi daxil edin"
-              autoFocus
               className="w-full rounded-lg border border-[#E2D8D5] bg-[#FAF8F7] py-3 pl-10 pr-11 text-sm font-medium text-[#1A1413] outline-none transition-colors focus:border-[#C81D11] focus:bg-white focus:ring-2 focus:ring-[#C81D11]/15"
             />
             <button

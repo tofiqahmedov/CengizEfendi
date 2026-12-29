@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
   Camera,
   Check,
@@ -123,11 +123,13 @@ export function AdminProfilePanel({
   const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
   const [quickDiscountDraft, setQuickDiscountDraft] = useState<Record<string, string>>({});
   const [productSaving, setProductSaving] = useState(false);
+  const [productDropActive, setProductDropActive] = useState(false);
   const productImageInputRef = useRef<HTMLInputElement | null>(null);
 
   // Banner media (Video or Image) state
   const [videoUploading, setVideoUploading] = useState(false);
   const [videoError, setVideoError] = useState('');
+  const [bannerDropActive, setBannerDropActive] = useState(false);
   const [bannerMediaDuration, setBannerMediaDuration] = useState('5');
   const [bannerMaxLoops, setBannerMaxLoops] = useState('');
   const [bannerExpiresAt, setBannerExpiresAt] = useState('');
@@ -200,10 +202,13 @@ export function AdminProfilePanel({
 
   /* ---------------- PRODUCT HANDLERS ---------------- */
 
-  const handleProductImagesSelect = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (files.length === 0) return;
+  const processProductImageFiles = async (rawFiles: File[]) => {
+    const files = rawFiles.filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      sound('error');
+      showToast('Zəhmət olmasa yalnız şəkil faylı seçin və ya sürükləyin.', 'err');
+      return;
+    }
 
     const remaining = MAX_PRODUCT_IMAGES - productForm.images.length;
     if (remaining <= 0) {
@@ -229,6 +234,35 @@ export function AdminProfilePanel({
       sound('error');
       showToast('Şəkil yüklənərkən xəta baş verdi.', 'err');
     }
+  };
+
+  const handleProductImagesSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    await processProductImageFiles(files);
+  };
+
+  const handleProductDragOver = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!productDropActive) setProductDropActive(true);
+  };
+
+  const handleProductDragLeave = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setProductDropActive(false);
+  };
+
+  const handleProductDrop = async (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setProductDropActive(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length === 0) return;
+    await processProductImageFiles(files);
   };
 
   const handleRemoveProductImage = (index: number) => {
@@ -360,11 +394,7 @@ export function AdminProfilePanel({
     }
   };
 
-  const handleBannerFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
+  const processBannerFile = (file: File) => {
     setVideoError('');
 
     const isVideo = file.type.startsWith('video/');
@@ -386,6 +416,35 @@ export function AdminProfilePanel({
       targetItem: null,
       autoStartDrawing: false,
     });
+  };
+
+  const handleBannerFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    processBannerFile(file);
+  };
+
+  const handleBannerDragOver = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!bannerDropActive) setBannerDropActive(true);
+  };
+
+  const handleBannerDragLeave = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setBannerDropActive(false);
+  };
+
+  const handleBannerDrop = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setBannerDropActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file || videoUploading) return;
+    processBannerFile(file);
   };
 
   const handleSaveNewFromEditor = async (payload: BannerMediaEditorSavePayload) => {
@@ -896,7 +955,15 @@ export function AdminProfilePanel({
                   className="hidden"
                 />
 
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+                <div
+                  onDragOver={handleProductDragOver}
+                  onDragEnter={handleProductDragOver}
+                  onDragLeave={handleProductDragLeave}
+                  onDrop={handleProductDrop}
+                  className={`grid grid-cols-3 gap-2 rounded-xl transition sm:grid-cols-5 ${
+                    productDropActive ? 'bg-[#FDF2F1] p-1.5 ring-2 ring-[#C81D11]/50' : ''
+                  }`}
+                >
                   {productForm.images.map((src, idx) => (
                     <div
                       key={`${src.slice(0, 24)}-${idx}`}
@@ -923,13 +990,22 @@ export function AdminProfilePanel({
                     <button
                       type="button"
                       onClick={() => productImageInputRef.current?.click()}
-                      className="flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[#C81D11]/50 bg-[#FDF2F1] text-[#C81D11] transition hover:bg-[#FCE5E3]"
+                      className={`flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-dashed transition ${
+                        productDropActive
+                          ? 'scale-[1.03] border-[#C81D11] bg-[#FCE5E3] text-[#9E140B] ring-2 ring-[#C81D11]/30'
+                          : 'border-[#C81D11]/50 bg-[#FDF2F1] text-[#C81D11] hover:bg-[#FCE5E3]'
+                      }`}
                     >
                       <ImagePlus className="h-5 w-5" />
-                      <span className="text-[10px] font-bold">Əlavə et</span>
+                      <span className="text-[10px] font-bold">
+                        {productDropActive ? 'Buraxın' : 'Əlavə et'}
+                      </span>
                     </button>
                   )}
                 </div>
+                <p className="text-[11px] text-[#8A7D7A]">
+                  Şəkli klikləyib seçə və ya sürükləyib «Əlavə et» hissəsinə buraxa bilərsiniz.
+                </p>
               </div>
 
               <button
@@ -1119,6 +1195,32 @@ export function AdminProfilePanel({
                   <span>{videoUploading ? 'Yüklənir...' : 'Video və ya şəkil əlavə et'}</span>
                 </button>
               </div>
+
+              {/* Drag-and-drop upload zone matching the dashed add box style */}
+              <button
+                type="button"
+                disabled={videoUploading}
+                onClick={() => videoInputRef.current?.click()}
+                onDragOver={handleBannerDragOver}
+                onDragEnter={handleBannerDragOver}
+                onDragLeave={handleBannerDragLeave}
+                onDrop={handleBannerDrop}
+                className={`flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-5 py-7 text-center transition disabled:opacity-50 ${
+                  bannerDropActive
+                    ? 'scale-[1.01] border-[#C81D11] bg-[#FCE5E3] text-[#9E140B] ring-2 ring-[#C81D11]/25'
+                    : 'border-[#C81D11]/45 bg-[#FDF2F1] text-[#C81D11] hover:bg-[#FCE5E3]'
+                }`}
+              >
+                <ImagePlus className="h-7 w-7" />
+                <span className="text-sm font-bold">
+                  {bannerDropActive
+                    ? 'Faylı bura buraxın'
+                    : 'Video və ya şəkli bura sürükləyib buraxın'}
+                </span>
+                <span className="text-xs font-medium text-[#6B5F5D]">
+                  və ya kompüterdən/telefondan seçmək üçün toxunun
+                </span>
+              </button>
 
               {/* Upload options before selecting the file */}
               <div className="grid gap-3 border-t border-[#F4ECEA] pt-4 sm:grid-cols-3">
@@ -1661,6 +1763,7 @@ export function AdminProfilePanel({
               {/* Password Card */}
               <form
                 onSubmit={handlePasswordSubmit}
+                autoComplete="off"
                 className="space-y-4 rounded-2xl border border-[#ECE4E2] bg-white p-6"
               >
                 <div className="space-y-1">
@@ -1674,6 +1777,11 @@ export function AdminProfilePanel({
                   <label className="block text-xs font-bold text-[#6B5F5D]">Cari şifrə</label>
                   <input
                     type="password"
+                    name="profile_current_pw"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
                     value={currentPw}
                     onChange={(e) => {
                       setCurrentPw(e.target.value);
@@ -1688,6 +1796,11 @@ export function AdminProfilePanel({
                   <label className="block text-xs font-bold text-[#6B5F5D]">Yeni şifrə</label>
                   <input
                     type="password"
+                    name="profile_new_pw"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
                     value={newPw}
                     onChange={(e) => {
                       setNewPw(e.target.value);
@@ -1704,6 +1817,11 @@ export function AdminProfilePanel({
                   </label>
                   <input
                     type="password"
+                    name="profile_confirm_pw"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
                     value={confirmPw}
                     onChange={(e) => {
                       setConfirmPw(e.target.value);

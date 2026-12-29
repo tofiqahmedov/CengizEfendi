@@ -38,34 +38,21 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
   const timerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const advancingRef = useRef(false);
+  const playCountsRef = useRef<Record<string, number>>({});
+  const activeItemIdRef = useRef<string | null>(null);
   const navCooldownRef = useRef<number | null>(null);
   const lastManualNavRef = useRef<number>(0);
+
+  playCountsRef.current = playCounts;
+  activeItemIdRef.current = activeItemId;
 
   useEffect(() => {
     return () => {
       if (navCooldownRef.current) window.clearTimeout(navCooldownRef.current);
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     };
   }, []);
-
-  const handleManualStep = (direction: -1 | 1) => {
-    if (playableItems.length <= 1) return;
-    const now = Date.now();
-    if (now - lastManualNavRef.current < 1000) return;
-
-    lastManualNavRef.current = now;
-    setNavCooldown(true);
-    if (navCooldownRef.current) window.clearTimeout(navCooldownRef.current);
-    navCooldownRef.current = window.setTimeout(() => {
-      setNavCooldown(false);
-    }, 1000);
-
-    const nextIdx = (activeIndex + direction + playableItems.length) % playableItems.length;
-    const nextItem = playableItems[nextIdx];
-    if (nextItem) {
-      setActiveItemId(nextItem.id);
-      setProgress(0);
-    }
-  };
 
   const whatsappE164 = normalizePhoneToE164(whatsappDisplay);
 
@@ -86,6 +73,9 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
     });
   }, [videos, nowMs, playCounts]);
 
+  const playableItemsRef = useRef<BannerVideoItem[]>([]);
+  playableItemsRef.current = playableItems;
+
   // Keep activeItemId valid whenever playableItems changes
   const activeIndex = useMemo(() => {
     if (playableItems.length === 0) return -1;
@@ -94,6 +84,10 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
   }, [playableItems, activeItemId]);
 
   const activeItem = activeIndex >= 0 ? playableItems[activeIndex] : null;
+  const nextPreloadItem =
+    playableItems.length > 1
+      ? playableItems[(activeIndex + 1) % playableItems.length]
+      : null;
 
   useEffect(() => {
     if (activeItem && activeItem.id !== activeItemId) {
@@ -103,38 +97,84 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
     }
   }, [activeItem, activeItemId]);
 
+  // Preload next image so transitions are instant with zero blank flash
+  useEffect(() => {
+    if (!nextPreloadItem || nextPreloadItem.mediaType !== 'image') return;
+    const img = new Image();
+    img.src = nextPreloadItem.url;
+  }, [nextPreloadItem?.id, nextPreloadItem?.url, nextPreloadItem?.mediaType]);
+
+  const handleManualStep = (direction: -1 | 1) => {
+    const list = playableItemsRef.current;
+    if (list.length <= 1) return;
+    const now = Date.now();
+    if (now - lastManualNavRef.current < 1000) return;
+
+    lastManualNavRef.current = now;
+    setNavCooldown(true);
+    if (navCooldownRef.current) window.clearTimeout(navCooldownRef.current);
+    navCooldownRef.current = window.setTimeout(() => {
+      setNavCooldown(false);
+    }, 1000);
+
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+
+    const curIdx = list.findIndex((i) => i.id === activeItemIdRef.current);
+    const safeIdx = curIdx >= 0 ? curIdx : 0;
+    const nextIdx = (safeIdx + direction + list.length) % list.length;
+    const nextItem = list[nextIdx];
+    if (nextItem) {
+      setProgress(0);
+      setActiveItemId(nextItem.id);
+    }
+  };
+
   const advanceAfterFinish = (finishedItem: BannerVideoItem) => {
+    // Guard against duplicate triggers (e.g., onEnded + timeUpdate firing together)
     if (advancingRef.current) return;
+    if (activeItemIdRef.current && activeItemIdRef.current !== finishedItem.id) return;
     advancingRef.current = true;
 
-    const prevCount = playCounts[finishedItem.id] || 0;
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+
+    const currentCounts = playCountsRef.current;
+    const prevCount = currentCounts[finishedItem.id] || 0;
     const nextCount = prevCount + 1;
+    const nextCounts = { ...currentCounts, [finishedItem.id]: nextCount };
+    playCountsRef.current = nextCounts;
+
+    const list = playableItemsRef.current;
     const finishedExhausted =
       finishedItem.maxLoops !== null && nextCount >= finishedItem.maxLoops;
 
-    const remainingList = playableItems.filter((item) => {
+    const remainingList = list.filter((item) => {
       if (item.id === finishedItem.id) return !finishedExhausted;
       return true;
     });
 
-    setPlayCounts((prev) => ({ ...prev, [finishedItem.id]: nextCount }));
+    setProgress(0);
+    setPlayCounts(nextCounts);
 
     if (remainingList.length === 0) {
       setActiveItemId(null);
     } else if (remainingList.length === 1) {
-      // Single remaining item: replay cleanly
       const only = remainingList[0];
       setActiveItemId(only.id);
       if (only.mediaType === 'video' && videoRef.current) {
-        videoRef.current.currentTime = 0;
-        videoRef.current.play().catch(() => {});
+        try {
+          videoRef.current.currentTime = 0;
+          videoRef.current.play().catch(() => {});
+        } catch {
+          // ignore
+        }
       }
     } else {
-      const currentIdxInPlayable = playableItems.findIndex((i) => i.id === finishedItem.id);
-      // Find next item that is still remaining after finishedItem
+      const currentIdxInPlayable = list.findIndex((i) => i.id === finishedItem.id);
       let nextItem: BannerVideoItem | null = null;
-      for (let offset = 1; offset <= playableItems.length; offset++) {
-        const candidate = playableItems[(currentIdxInPlayable + offset) % playableItems.length];
+      for (let offset = 1; offset <= list.length; offset++) {
+        const candidate = list[(currentIdxInPlayable + offset) % list.length];
         if (candidate.id !== finishedItem.id || !finishedExhausted) {
           nextItem = candidate;
           break;
@@ -143,10 +183,10 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
       if (nextItem) setActiveItemId(nextItem.id);
     }
 
-    setProgress(0);
+    // Wait a tick for the new slide effect to reset advancingRef cleanly
     window.setTimeout(() => {
       advancingRef.current = false;
-    }, 60);
+    }, 180);
   };
 
   useEffect(() => {
@@ -181,10 +221,15 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
         advanceAfterFinish(activeItem);
       }, capMs);
     } else {
-      // Video playback with hard safety cap at effectiveSec (<= 20s)
+      // Video playback: drive advancement smoothly from onEnded / onTimeUpdate
+      // (so buffering never cuts a video off early)
       const el = videoRef.current;
       if (el) {
-        el.currentTime = 0;
+        try {
+          el.currentTime = 0;
+        } catch {
+          // ignore if metadata isn't ready yet
+        }
         el.muted = isMuted;
         const playPromise = el.play();
         if (playPromise && typeof playPromise.catch === 'function') {
@@ -195,10 +240,6 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
           });
         }
       }
-
-      timerRef.current = window.setTimeout(() => {
-        advanceAfterFinish(activeItem);
-      }, capMs + 250);
     }
 
     return () => {
@@ -219,15 +260,27 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
     }
   };
 
+  const handleVideoError = () => {
+    // Skip cleanly to the next slide if a video fails to load
+    if (activeItem && playableItemsRef.current.length > 1) {
+      timerRef.current = window.setTimeout(() => {
+        advanceAfterFinish(activeItem);
+      }, 600);
+    }
+  };
+
   const handleTimeUpdate = () => {
     const el = videoRef.current;
     if (!el || !activeItem) return;
     const effectiveDur = Math.min(
-      el.duration || activeItem.duration || MAX_VIDEO_DURATION_SEC,
+      Number.isFinite(el.duration) && el.duration > 0 ? el.duration : activeItem.duration || MAX_VIDEO_DURATION_SEC,
       MAX_VIDEO_DURATION_SEC
     );
     if (effectiveDur > 0) {
       setProgress(Math.min(1, el.currentTime / effectiveDur));
+    }
+    if (el.currentTime >= MAX_VIDEO_DURATION_SEC - 0.05) {
+      advanceAfterFinish(activeItem);
     }
   };
 
@@ -295,7 +348,7 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                 <div className="relative inline-block overflow-hidden rounded-2xl border-4 border-white bg-[#FAF8F7] shadow-2xl ring-2 ring-[#C81D11]/20">
                   {activeItem.mediaType === 'image' ? (
                     <img
-                      key={`${activeItem.id}-${playCounts[activeItem.id] || 0}`}
+                      key={activeItem.id}
                       src={activeItem.url}
                       alt={activeItem.name}
                       referrerPolicy="no-referrer"
@@ -303,15 +356,28 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                     />
                   ) : (
                     <video
-                      key={`${activeItem.id}-${playCounts[activeItem.id] || 0}`}
+                      key={activeItem.id}
                       ref={videoRef}
                       src={activeItem.url}
                       autoPlay
                       playsInline
                       muted={isMuted}
+                      preload="auto"
                       onEnded={handleVideoEnded}
+                      onError={handleVideoError}
                       onTimeUpdate={handleTimeUpdate}
                       className="block max-h-[500px] w-auto max-w-[min(92vw,720px)] animate-video-enter object-contain sm:max-h-[540px]"
+                    />
+                  )}
+                  {nextPreloadItem && nextPreloadItem.mediaType === 'video' && (
+                    <video
+                      key={`preload-${nextPreloadItem.id}`}
+                      src={nextPreloadItem.url}
+                      preload="auto"
+                      muted
+                      playsInline
+                      aria-hidden="true"
+                      className="pointer-events-none hidden"
                     />
                   )}
 
@@ -392,7 +458,9 @@ export function VideoBanner({ videos, whatsappDisplay, onScrollToMenu }: VideoBa
                         >
                           <span className="block h-1.5 w-full overflow-hidden rounded-full bg-white/40 transition-all group-hover:h-2">
                             <span
-                              className="block h-full origin-left bg-[#D61F13] transition-transform duration-100 ease-linear"
+                              className={`block h-full origin-left bg-[#D61F13] ${
+                                isActive && progress > 0.01 ? 'transition-transform duration-100 ease-linear' : 'transition-none'
+                              }`}
                               style={{
                                 transform: `scaleX(${isPast ? 1 : isActive ? progress : 0})`,
                               }}
